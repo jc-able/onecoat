@@ -274,15 +274,41 @@ def place_upper(g):
     s, t, pose = free(r.x)
     g.X = g.X * s + t
     pose = {k: float(v) for k, v in pose.items()}
-    pose |= into_sleeves(g, pose)
+    turn, lines = into_sleeves(g, pose)
+    loose = None
+    if (q[:, 2] * s[2] + t[2] < 0.90).mean() > 0.1:                                                            # a coat or a dress that goes down over the hips: its skirt must not hang on to the hands
+        if not lines:                                                                                         # no long sleeves: only the cloth above the waist knows where the arms were
+            pose["arm"], pose["elbow"] = upper_arms(q, qn, s, t), 0.0
+        loose = np.ones(len(g.X), bool)
+        for line, wide in lines:
+            d, k = cKDTree(line).query(g.X, workers=-1)
+            loose &= d > 1.5 * wide[k] + 0.01
+    pose |= turn
     g.fit = dict(size=np.round(s, 3).tolist(), move=np.round(t, 3).tolist(), misfit=round(float(r.fun), 2), **{k: np.round(v, 1).tolist() for k, v in pose.items()})
-    unpose(g, ("torso", "armL", "armR", "legL", "legR"), pose)
+    unpose(g, ("torso", "armL", "armR", "legL", "legR"), pose, loose=loose)
     return g
 
 
+def upper_arms(q, qn, s, t):
+    """how far the arms were lifted, judged by the cloth above the waist and without forearms"""
+    top = q[:, 2] * s[2] + t[2] > 1.0
+    best = None
+    for arm in range(-20, 77, 4):
+        B = Body(("torso", "armL", "armR"), arm=float(arm))
+        B.cut(~forearms(B))
+        c = misfit(q[top], qn[top], None, B, [], s, t) + 0.00025 * max(0, arm - 5) ** 2
+        if best is None or c < best[0]:
+            best = c, float(arm)
+    return best[1]
+
+
+def forearms(B):
+    return B.W[:, [BONES.index(x + b) for x in ("Left", "Right") for b in ("ForeArm", "Hand")]].sum(1) > 0.5
+
+
 def middle_line(rays, p, u, step=0.012, reach=0.11, count=24):
-    """follows a sleeve from the spot p in the direction u: the middles of the rings of cloth, until there is no closed ring any more"""
-    line = []
+    """follows a sleeve from the spot p in the direction u: the middles of the rings of cloth and how wide they are, until there is no closed ring any more"""
+    line, wide = [], []
     while len(line) < 80:
         x = np.cross(u, [0.3, 0.5, 0.8])
         x /= np.linalg.norm(x)
@@ -293,18 +319,19 @@ def middle_line(rays, p, u, step=0.012, reach=0.11, count=24):
         if ok.mean() < 0.8:
             break
         line.append(p + (d * np.where(ok, t, np.median(t[ok]))[:, None]).mean(0))
+        wide.append(np.median(t[ok]))
         if len(line) > 4:
             way = line[-1] - line[-5]
             u = u * 0.6 + way / np.linalg.norm(way) * 0.4
             u /= np.linalg.norm(u)
         p = line[-1] + u * step
-    return np.array(line).reshape(-1, 3)
+    return np.array(line).reshape(-1, 3), np.array(wide)
 
 
 def into_sleeves(g, pose, off=0.012):
     """Meshy often bends sleeves as if the arms were relaxed, and left and right differ. Each arm then follows the middle of its sleeve down to the cuff.
-    Arms that already lie in the middle, and garments without sleeves over the elbow, stay as they are"""
-    man, rays = mannequin(), Rays(g.X, g.Fw)
+    Arms that already lie in the middle, and garments without sleeves over the elbow, stay as they are. Also returns the sleeves below the elbow (middle line, width)"""
+    man, rays, lines = mannequin(), Rays(g.X, g.Fw), []
     follow, unit = np.zeros((2, 6)), lambda v: v / np.linalg.norm(v)
 
     def toward(a, b):
@@ -319,7 +346,7 @@ def into_sleeves(g, pose, off=0.012):
 
         a, b, c = joints()
         for u in (0.45, 0.6, 0.75, 0.9):
-            line = middle_line(rays, a + u * (b - a), unit(b - a))
+            line, wide = middle_line(rays, a + u * (b - a), unit(b - a))
             if len(line) > 5:
                 break
         else:
@@ -332,12 +359,15 @@ def into_sleeves(g, pose, off=0.012):
                 follow[i, :3] = toward(b - a, at - a)
                 a, b, c = joints()
         end = line[-3:].mean(0)
+        below = (line - b) @ unit(end - b) > -0.02
+        if below.any() and far.max() > long * 0.95:
+            lines.append((line[below], wide[below]))
         if (end - b) @ unit(line[-1] - line[-5]) > 0.06:                                                      # and it goes on over the forearm: does the arm come out in the middle of the cuff?
             miss = np.linalg.norm(np.cross(end - b, unit(c - b)))
             turn = toward(c - b, end - b)
             if miss > off and np.linalg.norm(turn) < 110:
                 follow[i, 3:] = turn
-    return dict(follow=np.round(follow, 1).tolist()) if follow.any() else {}
+    return dict(follow=np.round(follow, 1).tolist()) if follow.any() else {}, lines
 
 
 def place_lower(g):
@@ -360,12 +390,17 @@ def place_lower(g):
     return g
 
 
-def unpose(g, parts, pose, matrices=None, pick=None):
-    """garment and mannequin go back to the rest pose together. Every point also remembers its anchor, the spot of the skin it belongs to"""
+def unpose(g, parts, pose, matrices=None, pick=None, loose=None):
+    """garment and mannequin go back to the rest pose together. Every point also remembers its anchor, the spot of the skin it belongs to.
+    loose = points that cannot belong to a forearm, because there is no sleeve"""
     pick = np.ones(len(g.X), bool) if pick is None else pick
     B = Body(parts, matrices, **pose)
     N = vertex_normals(g.X, g.Fw)
     d, i = B.tree.query(g.X[pick], k=24)
+    if loose is not None and loose[pick].any():
+        rest = np.where(~forearms(B))[0]
+        d[loose[pick]], k = cKDTree(B.p[rest]).query(g.X[pick][loose[pick]], k=24)
+        i[loose[pick]] = rest[k]
     ok = np.einsum("ijk,ik->ij", B.n[i], N[pick]) > 0.1
     j = i[np.arange(len(i)), np.where(ok.any(1) & (d[:, 0] < 0.12), ok.argmax(1), 0)]
     if not hasattr(g, "W"):
