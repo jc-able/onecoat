@@ -74,7 +74,7 @@ Start small: **one hero and two garments**, then build. Generate the rest when t
 onecoat build my_game
 ```
 
-It takes 1 to 2 minutes for a few models and about 3 minutes for 8 heroes with 16 garments. Later builds are a little faster, because models that did not change are remembered. The program prints one line per hero and `finished: ok`. A model it cannot use is named together with the reason, everything else is still built. From the second build on it also prints what became **better** or **worse** than before.
+It takes 1 to 2 minutes for a few models and 3 to 4 minutes for 8 heroes with 16 garments. Later builds are a little faster, because models that did not change are remembered. The program prints one line per hero and `finished: ok`. A model it cannot use is named together with the reason, everything else is still built. From the second build on it also prints what became **better** or **worse** than before.
 
 Results: `my_game/game` (the Godot project) and `my_game/report/report.html` (for people) plus `report.json` (for you).
 

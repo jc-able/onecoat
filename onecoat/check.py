@@ -150,11 +150,13 @@ def repair_alone(stage, g, f, hide, refit, rounds=2):
         h.part = part_of_hero(h)
     cams, locked = cameras(h.height), stage.locked
     part, extra, log = part_of_garment(g), np.zeros(len(g.X)), []
-    first, most = f.X, 0.006 * h.size                                                                         # a repair must not be seen: a hint of clipping in one moment is better than a dent that is always there
+    first, most, best = f.X, 0.006 * h.size, None                                                             # a repair must not be seen: a hint of clipping in one moment is better than a dent that is always there
     for r in range(rounds + 1):
         r1 = film([Layer(stage.body, h.Fw, h.part, ~hide, locked), Layer(stage.garment(f), g.Fw, part, np.ones(len(g.Fw), bool))], cams, lambda a, b: a == 0 and b == 1, natural=natural(stage, cams))
         log.append((round(float(r1["pierced"]), 3), round(float(r1["holes"]), 3)))
-        if r == rounds:
+        if best is None or sum(log[-1]) < best[0]:                                                            # another round is not always better
+            best = sum(log[-1]), hide, f, r1
+        if r == rounds or r and best[0] < 0.03:
             break
         good, bad, hole = r1["good"][0], r1["bad"][0], r1["hole"][0]
         hide = (hide | (bad > 1.0 * good) & (bad >= 2)) & ~(hole >= 3) | locked
@@ -168,7 +170,7 @@ def repair_alone(stage, g, f, hide, refit, rounds=2):
             f = refit(extra)
             step = f.X - first
             f.X = first + step * np.minimum(1, 1.35 * most / np.maximum(np.linalg.norm(step, axis=1), 1e-9))[:, None]
-    return hide, f, r1, log
+    return *best[1:], log
 
 
 def tidy(mask, F, area, most=0.006):
