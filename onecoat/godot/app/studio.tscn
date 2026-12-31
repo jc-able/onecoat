@@ -115,7 +115,7 @@ light_energy = 0.78
 shadow_enabled = true
 shadow_bias = 0.03
 shadow_normal_bias = 1.0
-shadow_blur = 2.0
+shadow_blur = 0.8
 directional_shadow_mode = 0
 directional_shadow_max_distance = 12.0
 

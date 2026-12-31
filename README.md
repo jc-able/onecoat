@@ -1,3 +1,5 @@
+<img src=".claude-plugin/icon.png" width="110" align="right" alt="">
+
 # OneCoat
 
 **Any Meshy outfit on any Meshy hero, in Godot.**
@@ -15,7 +17,7 @@ It comes with a **skill for AI agents** (Claude Code, Codex, Cursor and others),
 ## What you need
 
 - A **Meshy account with credits**. Meshy is needed to make the models. A hero with skeleton and one animation costs about 38 credits, a garment about 30.
-- **[uv](https://docs.astral.sh/uv/)**, a small tool that installs Python programs.
+- **[uv](https://docs.astral.sh/uv/)**, a small tool that installs Python programs, and **git**.
 - **[Godot](https://godotengine.org) 4.4** or newer, to play.
 - A computer with a Mac (Apple chip), Windows or Linux (64-bit). So far it was only tested on a Mac, with Godot 4.6.
 

@@ -33,7 +33,7 @@ First question for every flaw: **is it in the downloaded model too?** Then only 
 
 | Picture | What helps |
 |---|---|
-| "open spot(s) in the cloth were closed" in the report | Meshy left a hole, the program filled it with cloth in a plain matching colour. Fine if you do not notice it. If you see a lump, or if the gap belongs to the design: `--no-patch` |
+| "open spot(s) in the cloth were closed" in the report | Meshy left a hole, the program filled it with cloth copied from an intact spot of the same garment. Fine if you do not notice it. If you see a lump, or if the gap belongs to the design: `--no-patch` |
 | a hole or a ragged edge that the download does not have | the program cuts lids off at the neck, the waist, the sleeves and the legs, and took too much. `--keep-closed` |
 | one looks into the hollow body from below or from the side | `--looser -3`, else generate again |
 | ragged edges at the neck or the hem | they come from the model. "clean straight hem" in the prompt helps |

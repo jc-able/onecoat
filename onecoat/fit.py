@@ -219,24 +219,121 @@ def trim(X, F, keep, rows=4):
     return X + U, keep
 
 
+NEW = 1000                                                                                                    # added to the material of new cloth until it gets its pattern
+
+
+def sample(g, uv, mat):
+    """the colours of the texture at these places"""
+    if not hasattr(g, "pixels"):
+        g.pixels = [np.asarray(picture(m["base"], 1024))[..., :3] if m.get("base") else None for m in g.materials]
+    out = np.full((len(uv), 3), 0.5)
+    for i, P in enumerate(g.pixels):
+        if P is not None:
+            k = mat % NEW == i
+            p = np.floor((uv[k] % 1.0) * [P.shape[1], P.shape[0]]).astype(int)
+            out[k] = P[np.minimum(p[:, 1], P.shape[0] - 1), np.minimum(p[:, 0], P.shape[1] - 1)]
+    return out
+
+
 def plain(g, points):
     """a new piece of cloth gets one single colour, a little darker than the cloth around it, like a lining.
     points: numbers in g.V. Gives the place in the texture (UV) and the material of the point that fits best"""
     if not hasattr(g, "colour"):
-        of = np.zeros(len(g.V), int)
-        of[g.F] = g.mat[:, None]
-        g.colour, g.of = np.full((len(g.V), 3), 0.5), of
-        for i, m in enumerate(g.materials):
-            if m.get("base"):
-                P = np.asarray(picture(m["base"], 1024))[..., :3]
-                k = of == i
-                uv = np.floor((g.UV[k] % 1.0) * [P.shape[1], P.shape[0]]).astype(int)
-                g.colour[k] = P[np.minimum(uv[:, 1], P.shape[0] - 1), np.minimum(uv[:, 0], P.shape[1] - 1)]
+        g.of = np.zeros(len(g.V), int)
+        g.of[g.F] = g.mat[:, None]
+        g.colour = sample(g, g.UV, g.of)
     points = np.asarray(points)
     points = points[points < len(g.colour)]
     C = g.colour[points]
     p = points[np.abs(C - 0.8 * np.median(C, 0)).sum(1).argmin()]
-    return g.UV[p], int(g.of[p])
+    return g.UV[p], int(g.of[p]) % NEW
+
+
+def outside(g, F, high=0.1):
+    """which faces does one see from outside? The others are lining"""
+    c, n = g.X[F].mean(1), face_normals(g.X, F)
+    return Rays(g.X, F).hit(c + high * n, -n, high + 0.01)[1] == np.arange(len(F))
+
+
+def pattern(g, tries=90, worst=0.12):
+    """New cloth gets the look of real cloth: every piece is copied from the spot of the garment that looks most like its surroundings,
+    the same place on the other side first. Where no spot fits, it keeps its plain colour"""
+    new = g.mat >= NEW
+    g.mat = g.mat % NEW
+    if not new.any():
+        return
+    old = np.where(~new)[0]
+    F, C = g.Fw[old], g.F[old]
+    seen = outside(g, F)
+    if not seen.any():
+        return
+    R, c, n = Rays(g.X, F), g.X[F].mean(1), face_normals(g.X, F)
+    colour = sample(g, g.UV[C].mean(1), g.mat[old])
+    good = np.where(seen)[0]
+    tree, rng = cKDTree(c[good]), np.random.default_rng(0)
+    pairs = face_pairs(g.Fw)
+    pairs = pairs[new[pairs].all(1)]
+    piece = connected_components(sp.coo_matrix((np.ones(len(pairs)), (pairs[:, 0], pairs[:, 1])), shape=(len(new),) * 2), directed=False)[1]
+    N = vertex_normals(g.X, g.Fw[new])
+    for i in np.unique(piece[new]):
+        f = np.where(new & (piece == i))[0]
+        P, Q = g.X[g.Fw[f]], N[g.Fw[f]]
+        P, Q = np.concatenate([P, P.mean(1)[:, None]], 1).reshape(-1, 3), np.concatenate([Q, Q.mean(1)[:, None]], 1).reshape(-1, 3)       # corners and middle of every face
+        Q /= np.linalg.norm(Q, axis=1)[:, None] + 1e-9
+        m, up = P.mean(0), Q.mean(0)
+        up /= np.linalg.norm(up) + 1e-9
+        ring = good[np.unique(np.concatenate(tree.query_ball_point(P[3::4], 0.03)).astype(int))]
+        if len(ring) < 4:
+            ring = good[tree.query(m, min(12, len(good)))[1]]
+        want, spread = np.median(colour[ring], 0), colour[ring].std(0)
+        spots = np.array(tree.query_ball_point(m, 0.4), int)
+        spots = good[rng.choice(spots, min(tries, len(spots)), replace=False)] if len(spots) else spots
+        flip = np.array([-1.0, 1, 1])
+        ways = [(P * flip, Q * flip, 0.05)]
+        for k in spots:
+            v = n[k]
+            if v @ up < -0.5:
+                continue
+            x = np.cross(up, v)                                                                               # the shortest turn from one direction to the other
+            K = np.array([[0, -x[2], x[1]], [x[2], 0, -x[0]], [-x[1], x[0], 0]])
+            T = np.eye(3) + K + K @ K / (1 + up @ v)
+            ways.append(((P - m) @ T.T + c[k], Q @ T.T, 0.0))
+        found = []
+        for p, q, bonus in ways:
+            t, tri = R.hit(p + 0.1 * q, -q, 0.16)
+            ok = np.isfinite(t) & seen[tri]
+            off = np.where(ok, np.abs(colour[tri] - want).mean(1), 1.0).reshape(-1, 4)
+            fits = ok.reshape(-1, 4).all(1) & (off.mean(1) < worst + spread.mean())
+            if fits.any():
+                found.append((fits, off.mean(1) - bonus, (p + (0.1 - np.where(ok, t, 0.1))[:, None] * q).reshape(-1, 4, 3), tri.reshape(-1, 4)))
+        left = np.ones(len(f), bool)
+        while found and left.sum() > 0.02 * len(f):                                                           # a big piece is put together from several spots
+            gain = [((1 - 3 * np.minimum(off, 0.3)) * (fits & left)).sum() for fits, off, _, _ in found]
+            fits, off, p, tri = found[int(np.argmax(gain))]
+            k = np.where(fits & left)[0]
+            if len(k) < max(0.04 * len(f), 1):
+                break
+            left[k] = False
+            home = tri[k, 3]                                                                                  # the face below the middle decides, its corners are stretched if necessary
+            uv, own = corners(g, F, C, home, p[k]), np.stack([corners(g, F, C, tri[k, j], p[k, j][:, None])[:, 0] for j in range(3)], 1)
+            near = (np.linalg.norm(uv[:, :3] - own, axis=2) < 0.03)[..., None]
+            uv, a = np.where(near, own, uv[:, :3]), len(g.V)
+            g.V, g.UV, g.inv = np.concatenate([g.V, g.V[g.F[f[k]]].reshape(-1, 3)]), np.concatenate([g.UV, uv.reshape(-1, 2)]), np.concatenate([g.inv, g.Fw[f[k]].ravel()])
+            g.F[f[k]] = a + np.arange(3 * len(k)).reshape(-1, 3)
+            g.mat[f[k]] = g.mat[old[home]]
+    vars(g).pop("colour", None)
+
+
+def corners(g, F, C, tri, p):
+    """texture places of the points p (n, k, 3) in the plane of the faces tri (n)"""
+    a, b, c = (g.X[F[tri, j]] for j in range(3))
+    u, v, w = b - a, c - a, p - a[:, None]
+    uu, uv, vv = (u * u).sum(1)[:, None], (u * v).sum(1)[:, None], (v * v).sum(1)[:, None]
+    wu, wv = np.einsum("nkj,nj->nk", w, u), np.einsum("nkj,nj->nk", w, v)
+    d = np.maximum(uu * vv - uv * uv, 1e-14)
+    s, t = np.clip((vv * wu - uv * wv) / d, -0.3, 1.3), np.clip((uu * wv - uv * wu) / d, -0.3, 1.3)
+    U = g.UV[C[tri]]
+    return U[:, None, 0] * (1 - s - t)[..., None] + U[:, None, 1] * s[..., None] + U[:, None, 2] * t[..., None]
 
 
 def fill_holes(g, longest=0.6):
@@ -280,7 +377,7 @@ def fill_holes(g, longest=0.6):
             V.append(np.stack([g.V[a], g.V[c], g.V[ev[loop, 1]].mean(0)]))
             UV.append(np.repeat(colour[None], 3, 0))
             invs.append(np.array([e[i, 1], e[i, 0], nx]))
-            newF.append([nv, nv + 1, nv + 2]), newFw.append([e[i, 1], e[i, 0], nx]), newmat.append(material)
+            newF.append([nv, nv + 1, nv + 2]), newFw.append([e[i, 1], e[i, 0], nx]), newmat.append(material + NEW)
             nv += 3
         X.append(m[None])
         g.W, g.anchor = np.concatenate([g.W, g.W[e[loop, 1]].mean(0)[None]]), np.append(g.anchor, g.anchor[e[loop[0], 1]])
@@ -314,13 +411,21 @@ def patch(g, largest=0.045):
     piece = connected_components(sp.coo_matrix((np.ones(len(k2 := face_pairs(F))), (k2[:, 0], k2[:, 1])), shape=(len(F),) * 2), directed=False)[1]
     u, inv = np.unique(F, return_inverse=True)
     F = inv.reshape(-1, 3)
-    P = man.V[u] + vertex_normals(man.V, man.F)[u] * 0.004
+    out = g.Fw[outside(g, g.Fw)]
+    cloth = np.unique(out if len(out) else g.Fw)
+    d, k = cKDTree(g.X[cloth]).query(man.V[u], min(6, len(cloth)))
+    high = np.maximum(body_surface().signed(g.X[cloth])[0], 0)[k.reshape(len(u), -1)].min(1)                   # as high as the lowest cloth around it, and smooth
+    A = sp.coo_matrix((np.ones(6 * len(F)), (F[:, [0, 1, 2, 1, 2, 0]].ravel(), F[:, [1, 2, 0, 0, 1, 2]].ravel())), shape=(len(u),) * 2).tocsr()
+    for _ in range(4):
+        high = np.minimum(high, 0.5 * high + 0.5 * (A @ high) / np.maximum(A.sum(1).A1 if hasattr(A.sum(1), "A1") else np.asarray(A.sum(1)).ravel(), 1))
+    P = man.V[u] + vertex_normals(man.V, man.F)[u] * np.clip(0.9 * high - 0.002, 0.004, 0.05)[:, None]
     first = np.empty(len(g.X), int)
     first[g.inv] = np.arange(len(g.V))
     near = first[cKDTree(g.X).query(P[F].mean(1))[1]]                                                          # the closest points of the cloth give the colour
     UV, mat = np.zeros((len(F), 2)), np.zeros(len(F), int)
     for i in range(piece.max() + 1):
         UV[piece == i], mat[piece == i] = plain(g, near[piece == i])
+    mat += NEW
     a, b = len(g.V), len(g.X)
     g.V = np.concatenate([g.V, P[F].reshape(-1, 3)])
     g.UV = np.concatenate([g.UV, np.repeat(UV, 3, 0)])
@@ -409,6 +514,19 @@ def drop_lining(g, gap=0.045):
         total += 1
     g.lining = int((blocked >= 0.93 * total).sum())
     keep_faces(g, blocked < 0.93 * total)
+
+
+def drop_scraps(g, small=0.006, deep=0.005):
+    """What is left of a lid or a lining inside the body would be pushed out later and stick out somewhere"""
+    pairs = face_pairs(g.Fw)
+    lab = connected_components(sp.coo_matrix((np.ones(len(pairs)), (pairs[:, 0], pairs[:, 1])), shape=(len(g.Fw),) * 2), directed=False)[1]
+    area = np.linalg.norm(face_normals(g.X, g.Fw, unit=False), axis=1) / 2
+    inside = body_surface().signed(g.X[g.Fw].mean(1))[0] < -deep
+    whole, below = np.bincount(lab, weights=area), np.bincount(lab, weights=area * inside)
+    bad = (whole < small) & (below > 0.5 * whole)
+    g.scraps = int(bad.sum())
+    if bad.any() and not bad.all():
+        keep_faces(g, ~bad[lab])
 
 
 def keep_faces(g, keep):
@@ -506,6 +624,28 @@ def replaced(g):
     return [PARTS.index(p) for p, much in covered(g, ENDS.get(g.slot, ())).items() if much > 0.72]
 
 
+def settle(g):
+    """lifts the garment just above the skin of the mannequin. Gives the points as they were before"""
+    raw, S = g.X, body_surface()
+    g.links = layers(g.X, g.Fw)
+    _, N, _ = S.signed(g.X)
+    g.clear = np.where(np.einsum("ij,ij->i", N, vertex_normals(g.X, g.Fw)) < -0.2, 0.35, 1.0) * CLEAR.get(g.slot, 0.004)      # what is left of the lining stays below the outer cloth
+    man, near = mannequin(), skin_samples()[0]
+    g.free = ~np.isin(man.part[man.F[near.tri[g.anchor]]].max(1), g.replaces)                               # points at a replaced hand or foot are never pushed
+    g.X = push_out(g.X, g.Fw, S, g.clear, g.links, active=g.free)
+    g.height = S.signed(g.X)[0]
+    return raw
+
+
+def flaps(g, raw):
+    """faces that were deep inside the body and now stand off the skin: the wall of a narrow armhole, folds between the legs"""
+    S = body_surface()
+    deep = S.signed(raw)[0][g.Fw].max(1) < -0.012
+    far = np.linalg.norm(g.X - raw, axis=1)[g.Fw].max(1) > 0.03
+    N = S.signed(g.X[g.Fw].mean(1))[1]
+    return deep & far & (np.abs(np.einsum("ij,ij->i", N, face_normals(g.X, g.Fw))) < 0.55)
+
+
 def shape(g, wish=None):
     """finishes the master: the garment opened, clean and just above the skin of the mannequin"""
     g.Fw, flip = orient(g.X, g.Fw)
@@ -522,18 +662,20 @@ def shape(g, wish=None):
     if not wish.get("keep_closed"):
         open_lids(g)
     drop_lining(g)
+    if g.slot in ("Upper", "Lower"):
+        drop_scraps(g)
     g.patched = 0
     if wish.get("patch", g.slot in ("Upper", "Lower")):
         patch(g)
+    pattern(g)
     g.replaces = replaced(g) if wish.get("replace") is None else [PARTS.index(p) for p in ENDS.get(g.slot, ()) if wish["replace"]]
-    S = body_surface()
-    g.links = layers(g.X, g.Fw)
-    _, N, _ = S.signed(g.X)
-    g.clear = np.where(np.einsum("ij,ij->i", N, vertex_normals(g.X, g.Fw)) < -0.2, 0.35, 1.0) * CLEAR.get(g.slot, 0.004)      # what is left of the lining stays below the outer cloth
-    man, near = mannequin(), skin_samples()[0]
-    g.free = ~np.isin(man.part[man.F[near.tri[g.anchor]]].max(1), g.replaces)                               # points at a replaced hand or foot are never pushed
-    g.X = push_out(g.X, g.Fw, S, g.clear, g.links, active=g.free)
-    g.height = S.signed(g.X)[0]
+    raw = settle(g)
+    if g.slot in ("Upper", "Lower"):
+        bad = flaps(g, raw)
+        if bad.any():
+            g.X = raw
+            keep_faces(g, ~bad)
+            settle(g)
     return g
 
 

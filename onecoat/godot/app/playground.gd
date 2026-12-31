@@ -181,7 +181,7 @@ func _build_light() -> void:
 	sun.light_color = Color(1, 0.95, 0.87)
 	sun.light_energy = 0.75 if RenderingServer.get_rendering_device() else 0.22      # see studio.gd
 	sun.shadow_enabled = true
-	sun.shadow_blur = 1.5
+	sun.shadow_blur = 0.8
 	sun.directional_shadow_max_distance = 45.0
 	add_child(sun)
 
