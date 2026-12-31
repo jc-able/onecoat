@@ -11,18 +11,29 @@ STYLE = """body{font:16px/1.5 system-ui,sans-serif;margin:0;background:#eaf3f1;c
 .note{background:#fff6e8;border-left:5px solid #f28c38;padding:8px 14px;border-radius:6px;margin:10px 0}code{background:#0f4c4f;color:#fdf3e3;border-radius:6px;padding:2px 8px;font-size:14px;overflow-wrap:anywhere}"""
 
 
-def attempt(slot, pierced, holes):
+def bigger(wish, factor):
+    """the option for a bigger garment. A setting replaces the old one, so what is set already is counted in"""
+    now = wish.get("size", 1.0)
+    return "--size " + " ".join(f"{x * factor:.3g}" for x in (now if isinstance(now, list) else [now]))
+
+
+def looser(wish, much):
+    return f"--looser {wish.get('looser', 0) + much:g}"
+
+
+def attempt(slot, wish, pierced, holes):
     """what to try first: reason, options of "onecoat adjust" """
     if holes > pierced:
-        return "Somewhere you can look into the hollow body.", "--looser -3"
+        return "Somewhere you can look into the hollow body.", looser(wish, -3)
     if slot in ("Feet", "Hands"):
-        return "The skin comes through a little.", "--size 1.06"
-    return "The skin comes through a little.", "--looser 4"
+        return "The skin comes through a little.", bigger(wish, 1.06)
+    return "The skin comes through a little.", looser(wish, 4)
 
 
 def places(r):
     """everything that is not green, the worst first. The same problem on several heroes is one entry"""
     out, slot = {}, {i["name"]: i["slot"] for i in r["data"]["items"]}
+    wish = {n: c.get("wish", {}) for n, c in r["clothes"].items()}
     for h, x in r["heroes"].items():
         if "checks" not in x:
             continue
@@ -36,10 +47,10 @@ def places(r):
     for (a, b), found in out.items():
         much, hero, c = max(found, key=lambda t: t[0])
         if b is None:
-            text, options = attempt(slot[a], c["pierced"], c["holes"])
+            text, options = attempt(slot[a], wish[a], c["pierced"], c["holes"])
             change = a
         else:
-            text, change, options = f"{a} comes through {b} a little.", b, "--size 1.05" if slot[b] in ("Feet", "Hands") else "--looser 8"
+            text, change, options = f"{a} comes through {b} a little.", b, bigger(wish[b], 1.05) if slot[b] in ("Feet", "Hands") else looser(wish[b], 8)
         todo.append(dict(rating=c["rating"], item=a, **(dict(together_with=b) if b else {}), clipping_percent=round(much, 2), worst_hero=hero, heroes=[h for _, h, _ in sorted(found, key=lambda t: -t[0])], what=text,
                          try_first=f'onecoat adjust "{r["project"]}" {change} {options} --build', picture=f"pictures/{hero}__{a}" + (f"__{b}" if b else "") + ".jpg"))
     return sorted(todo, key=lambda d: (-ORDER.index(d["rating"]), -d["clipping_percent"]))
@@ -49,9 +60,10 @@ def write(folder, r):
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     heroes, clothes, todo = r["data"]["heroes"], r["data"]["items"], places(r)
-    small = dict(summary={k: sum(c["rating"] == k for h in heroes for c in r["heroes"][h["name"]]["checks"].values()) for k in ORDER}, to_do=todo, not_used=r["problems"],
+    count = lambda found, names: {k: sum(c["rating"] == k for c in found) for k in names}
+    small = dict(summary=dict(garments=count([c for h in heroes for c in r["heroes"][h["name"]]["checks"].values()], ORDER), pairs=count([q for h in heroes for q in r["heroes"][h["name"]]["pairs"]], ("green", "yellow", "red"))), to_do=todo, not_used=r["problems"],
                  heroes={h["name"]: dict(height=r["heroes"][h["name"]]["height"], notes=r["heroes"][h["name"]].get("notes", []), animations=r["heroes"][h["name"]]["clips"], clothes=r["heroes"][h["name"]]["checks"], pairs=r["heroes"][h["name"]]["pairs"]) for h in heroes},
-                 clothes={n: {k: v for k, v in c.items() if k in ("slot", "fit", "notes", "triangles")} for n, c in r["clothes"].items()})
+                 clothes={n: {k: v for k, v in c.items() if k in ("slot", "fit", "notes", "triangles", "wish")} for n, c in r["clothes"].items()})
     (folder / "report.json").write_text(json.dumps(small, indent=1), "utf-8")
     e = html.escape
     dot = lambda x: f"<span class=dot style='background:{COLOUR[x]}'></span>"

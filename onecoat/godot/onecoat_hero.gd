@@ -118,13 +118,28 @@ func load_hero(new_name: String) -> bool:
 
 
 ## Plays an animation of this hero, for example "walking". blend: seconds to fade over from the last one.
+## "idle", "walk" and "run" work for every hero, whatever Meshy called its animations.
 func play(anim_name: String, blend := 0.2) -> void:
 	if anim_name == "":
 		return                                      # clip_for() gives "" for a hero without animations
-	if player == null or not player.has_animation(anim_name):
+	var clip := find_animation(anim_name)
+	if clip == "":
 		push_warning("OneCoat: %s has no animation '%s'. Animations: %s" % [hero_name, anim_name, ", ".join(animations())])
-	elif player.current_animation != anim_name:
-		player.play(anim_name, blend)
+	elif player.current_animation != clip:
+		player.play(clip, blend)
+
+
+## The animation with this name, or the one that comes closest: "walking" also finds "walking_man". "" if there is none.
+func find_animation(wish: String) -> String:
+	if player == null or player.has_animation(wish):
+		return wish if player else ""
+	for clip in animations():
+		if clip.to_lower().contains(wish.to_lower()):
+			return clip
+	for kind: String in ["idle", "walk", "run"]:
+		if wish.to_lower().begins_with(kind):
+			return clip_for(kind)
+	return ""
 
 
 ## The name of the animation that plays now, or "".
@@ -205,7 +220,7 @@ func _dress() -> void:
 			_put_on(item)
 	_hide_covered(_body, info.get("hidden", {}))
 	for item: String in _worn:
-		_hide_covered(_worn[item], info.items[item].get("hidden", {}))
+		_hide_covered(_worn[item], info.items[item].get("hidden", {}), info.items[item].get("tuck", {}))
 	outfit_changed.emit()
 
 
@@ -227,20 +242,25 @@ func _put_on(item: String) -> void:
 
 # Every triangle carries a number (stored in UV2.x). The wardrobe lists for every item which numbers it covers.
 # Leaving those triangles out is what keeps skin from poking through the clothes.
-func _hide_covered(part: MeshInstance3D, rules: Dictionary) -> void:
+# "tuck" names the shape a garment takes together with another one: trousers in boots, sleeves in gloves.
+func _hide_covered(part: MeshInstance3D, rules: Dictionary, tuck := {}) -> void:
 	var hidden := {}
+	var shape := -1
 	for item: String in _worn:
 		for number: float in rules.get(item, []):
 			hidden[int(number)] = true
+		if tuck.has(item):
+			shape = int(tuck[item])
 	if not part.has_meta("full_mesh"):
 		part.set_meta("full_mesh", part.mesh)
-	elif part.get_meta("hidden").hash() == hidden.hash():
+	elif part.get_meta("hidden").hash() == hidden.hash() and part.get_meta("shape") == shape:
 		return                                      # nothing changed for this part
 	part.set_meta("hidden", hidden)
-	part.mesh = _mesh_without(part.get_meta("full_mesh"), hidden)
+	part.set_meta("shape", shape)
+	part.mesh = _mesh_without(part.get_meta("full_mesh"), hidden, shape)
 
 
-static func _mesh_without(full: Mesh, hidden: Dictionary) -> ArrayMesh:
+static func _mesh_without(full: Mesh, hidden: Dictionary, shape := -1) -> ArrayMesh:
 	var mesh := ArrayMesh.new()
 	for surface: Dictionary in _sorted_triangles(full):
 		var index := PackedInt32Array()
@@ -251,6 +271,9 @@ static func _mesh_without(full: Mesh, hidden: Dictionary) -> ArrayMesh:
 			continue
 		var arrays: Array = surface.arrays.duplicate()
 		arrays[Mesh.ARRAY_INDEX] = index
+		if shape >= 0 and shape < surface.shapes.size():
+			arrays[Mesh.ARRAY_VERTEX] = surface.shapes[shape][Mesh.ARRAY_VERTEX]
+			arrays[Mesh.ARRAY_NORMAL] = surface.shapes[shape][Mesh.ARRAY_NORMAL]
 		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays, [], {}, surface.flags)
 		mesh.surface_set_material(mesh.get_surface_count() - 1, surface.material)
 	return mesh
@@ -278,6 +301,7 @@ static func _sorted_triangles(full: Mesh) -> Array:
 				groups[number].append(index[i + 2])
 		surfaces.append({
 			"arrays": arrays,
+			"shapes": full.surface_get_blend_shape_arrays(s),
 			"groups": groups,
 			"flags": full.surface_get_format(s) & Mesh.ARRAY_FLAG_USE_8_BONE_WEIGHTS,
 			"material": full.surface_get_material(s),

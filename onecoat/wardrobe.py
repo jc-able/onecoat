@@ -7,6 +7,7 @@ import re
 import shutil
 import sys
 import time
+import traceback
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
@@ -42,9 +43,15 @@ def unusable(project):
     return out
 
 
-def reason(e):
-    """one plain sentence for everything that can go wrong with one model"""
-    return str(e) if isinstance(e, glb.ModelError) else f"the file seems to be damaged or unusual, download it again ({type(e).__name__}: {str(e)[:120]})"
+def reason(e, project, what="the file seems to be damaged or unusual, download it again"):
+    """one plain sentence for everything that can go wrong with one model. The details for a programmer go to errors.txt"""
+    if isinstance(e, glb.ModelError):
+        return str(e)
+    f = Path(project) / ".onecoat" / "errors.txt"
+    f.parent.mkdir(exist_ok=True)
+    with f.open("a", encoding="utf-8") as o:
+        o.write(time.strftime("%Y-%m-%d %H:%M:%S\n") + "".join(traceback.format_exception(e)) + "\n")
+    return f"{what} ({type(e).__name__}: {str(e)[:120]}, details in .onecoat/errors.txt)"
 
 
 def settings(project):
@@ -52,7 +59,7 @@ def settings(project):
     return json.loads(f.read_text("utf-8")) if f.exists() else {}
 
 
-def fingerprint(path, *more, code=("geo.py", "glb.py", "hero.py")):
+def fingerprint(path, *more, code=("geo.py", "glb.py", "simplify.py", "hero.py")):
     m = hashlib.sha1()
     for f in ([path] if Path(path).is_file() else sorted(Path(path).rglob("*.glb"))):
         m.update(Path(f).read_bytes())
@@ -96,7 +103,7 @@ def make_garment(project, name, path, opts):
         g.name = name
         garment.place(g)
         return g
-    g, old = cached(project, "garment", name, fingerprint(path, opts.get("slot"), opts.get("turn", 0), code=("geo.py", "glb.py", "hero.py", "garment.py")), make)
+    g, old = cached(project, "garment", name, fingerprint(path, opts.get("slot"), opts.get("turn", 0), code=("geo.py", "glb.py", "simplify.py", "hero.py", "garment.py")), make)
     return fit.shape(g, opts), old
 
 
@@ -137,9 +144,14 @@ def step_outfit(project, out, report, name, path, opts, clothes, wishes):
     for n, g in G.items():
         F[n], skin[n] = dress(stage, g, wishes.get(n, {}).get("looser", 0) / 1000 + motion.room(n, G, order) * h.size)
         locked[n] = stage.locked
+    for a, b in order:
+        if G[a].slot in ("Upper", "Lower") and G[b].slot in ("Feet", "Hands"):
+            X = motion.tuck(h, G, F, a, b)
+            if X is not None:
+                F[a].tuck = getattr(F[a], "tuck", {}) | {b: X}
     below, pairs = motion.under(h, G, F, skin, order), {}
     for a, b in list(below):
-        below[a, b], log = check.repair_pair(stage, (G[a], G[b]), (F[a], F[b]), (skin[a], skin[b]), (locked[a], locked[b]), below[a, b])
+        below[a, b], log = check.repair_pair(stage, (G[a], G[b]), (motion.tucked(F[a], [b]), F[b]), (skin[a], skin[b]), (locked[a], locked[b]), below[a, b])
         pairs[a, b] = log
     entry = dict(name=name, file=f"{name}/{name}.glb", height=round(float(h.height), 3), **clip_names(h), hidden={}, items={})
     group, entry["hidden"] = motion.groups(skin, len(h.F))
@@ -152,9 +164,10 @@ def step_outfit(project, out, report, name, path, opts, clothes, wishes):
     for n, g in G.items():
         f = F[n]
         group, hid = motion.groups({b: m for (a, b), m in below.items() if a == n}, len(g.F))
-        write(folder / f"{n}.glb", h.S, n, f.X[g.inv], g.F, g.UV, vertex_normals(f.X, g.Fw)[g.inv], g.mat, g.materials, n, f.JI[g.inv], f.JW[g.inv], group)
+        shapes = {b: (X[g.inv], vertex_normals(X, g.Fw)[g.inv]) for b, X in getattr(f, "tuck", {}).items()}
+        write(folder / f"{n}.glb", h.S, n, f.X[g.inv], g.F, g.UV, vertex_normals(f.X, g.Fw)[g.inv], g.mat, g.materials, n, f.JI[g.inv], f.JW[g.inv], group, shapes=shapes)
         checks[n] = dict(pierced=f.check["pierced"], holes=f.check["holes"], before=f.check["rounds"][0], rating="beta" if g.slot in garment.BETA else check.rating(f.check["pierced"], f.check["holes"]))
-        entry["items"][n] = dict(file=f"{name}/{n}.glb", hidden=hid, rating=checks[n]["rating"])
+        entry["items"][n] = dict(file=f"{name}/{n}.glb", hidden=hid, rating=checks[n]["rating"]) | (dict(tuck={b: i for i, b in enumerate(shapes)}) if shapes else {})
     pictures(report, stage, G, F, skin, below, pairs)
     return dict(name=name, entry=entry, seconds=round(time.time() - t, 1), checks=checks, pairs=[dict(inner=a, outer=b, pierced=x["left"][0], holes=x["left"][1], before=round(sum(x["first"]), 3), rating=check.rating(*x["left"])) for (a, b), x in pairs.items()])
 
@@ -173,7 +186,7 @@ def show(stage, worn, moment, view, F, skin, below, G):
     B = motion.pose(h.V, h.JI, h.JW, M)
     meshes = [dict(V=B, F=h.F[~off & (h.mat == i)], UV=h.UV, **surface(h.materials[i], x)) for i, x in enumerate(h.tex)]
     for n in worn:
-        g, f = G[n], F[n]
+        g, f = G[n], motion.tucked(F[n], worn)
         if not hasattr(g, "tex"):
             g.tex = [draw.picture(m["base"], 1024) if m.get("base") else None for m in g.materials]
         gone = np.zeros(len(g.F), bool)
@@ -250,13 +263,13 @@ def textures(out, name, materials):
     return done
 
 
-def write(path, skeleton, mesh, V, F, UV, N, mat, materials, name, JI, JW, group, clips=None):
+def write(path, skeleton, mesh, V, F, UV, N, mat, materials, name, JI, JW, group, clips=None, shapes=None):
     w = glb.Writer(skeleton)
     ids = []
     for i, m in enumerate(materials):
         files = {k: f"../textures/{name}{'' if len(materials) == 1 else i}_{k}{suffix(m[k])}" for k in ("base", "normal", "orm", "emissive") if m.get(k)}
         ids.append(w.add_material(f"{name}{'' if len(materials) == 1 else i}", files, m.get("color", (1, 1, 1, 1)), m.get("metallic", 0.0), m.get("roughness", 0.8)))
-    w.add_mesh(mesh, V, F, UV, N, mat, tuple(ids) or (None,), JI, JW, group)
+    w.add_mesh(mesh, V, F, UV, N, mat, tuple(ids) or (None,), JI, JW, group, shapes)
     for n, G in (clips or {}).items():
         w.add_clip(n, G)
     w.save(path)
@@ -336,12 +349,14 @@ def build(project, out=None, log=print, only=None):
             try:
                 r = j.result()
                 result[kind][n] = r
+                if kind == "clothes":
+                    r["wish"] = go.get(n, {})
                 log(f"  {'hero' if kind == 'heroes' else 'garment'} {n}: ready" + ("" if r["cached"] else f" ({r['seconds']:.0f} s)"))
             except BrokenProcessPool:
                 raise
             except Exception as e:
-                result["problems"][n] = reason(e)
-                log(f"  {n}: NOT USED. {reason(e)}")
+                result["problems"][n] = reason(e, p)
+                log(f"  {n}: NOT USED. {result['problems'][n]}")
         good_h, good_c = {n: f for n, f in heroes.items() if n in result["heroes"]}, {n: f for n, f in clothes.items() if n in result["clothes"]}
         if not good_h or not good_c:
             raise glb.ModelError("Nothing left to build, see the messages above.")
@@ -361,15 +376,15 @@ def build(project, out=None, log=print, only=None):
                 raise
             except Exception as e:
                 n = jobs[j]
-                result["problems"][n] = reason(e)
+                result["problems"][n] = reason(e, p, "something unexpected happened while dressing this hero, please report it")
                 result["heroes"].pop(n)
                 good_h.pop(n)
-                log(f"  {n}: NOT USED. {reason(e)}")
+                log(f"  {n}: NOT USED. {result['problems'][n]}")
                 continue
             entries[r["name"]] = r["entry"]
             result["heroes"][r["name"]] |= dict(checks=r["checks"], pairs=r["pairs"])
-            count = [sum(c["rating"] == x for c in r["checks"].values()) for x in ("green", "yellow", "red")]
-            log(f"  {r['name']}: {len(r['checks'])} garments fitted and checked, {count[0]} green, {count[1]} yellow, {count[2]} red ({r['seconds']:.0f} s)")
+            count = [sum(c["rating"] == x for c in r["checks"].values()) for x in ("green", "yellow", "red", "beta")]
+            log(f"  {r['name']}: {sum(count[:3])} garments fitted and checked, {count[0]} green, {count[1]} yellow, {count[2]} red" + (f", {count[3]} beta (not checked)" if count[3] else "") + f" ({r['seconds']:.0f} s)")
     if not good_h:
         raise glb.ModelError("Nothing left to build, see the messages above.")
     items = [dict(name=n, slot=result["clothes"][n]["slot"], label=label(n, result["clothes"][n]["slot"])) for n in good_c]

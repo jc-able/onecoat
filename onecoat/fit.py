@@ -2,6 +2,7 @@
 import numpy as np
 from scipy.sparse.csgraph import connected_components
 
+from .draw import picture
 from .garment import BETA, adjust, skin_samples, unpose
 from .geo import *
 from .hero import BONES, PARTS, full_weights, mannequin, skin
@@ -40,6 +41,78 @@ def along(P, a, b, elbow=None):
     return np.linalg.norm(P - q, axis=1), u, t
 
 
+def limb(name):
+    """the skin of one arm with its hand, or of one leg with its foot"""
+    if name not in _limbs:
+        man, end = mannequin(), dict(arm="hand", leg="foot")[name[:3]] + name[-1]
+        _limbs[name] = Surface(man.V, man.F, 50000, keep=np.isin(man.part[man.F].max(1), [PARTS.index(name), PARTS.index(end)]))
+    return _limbs[name]
+
+
+_limbs = {}
+
+
+def pieces(c, pairs, middle, ok, soft, core, wide=0.012):
+    """splits the faces that could be a lid into pieces, at sharp edges and at narrow bridges. A number for every face"""
+    n, inner = len(c), ok[pairs].all(1) & soft
+    parts = lambda k: connected_components(sp.coo_matrix((np.ones(k.sum()), (pairs[k, 0], pairs[k, 1])), shape=(n, n)), directed=False)[1]
+    whole = parts(inner)
+    edge = ok[pairs].any(1) & ~inner
+    if not edge.any():
+        return whole
+    deep = ok & ((cKDTree(middle[edge]).query(c)[0] > wide) | core)
+    lab, out = parts(inner & deep[pairs].all(1)), n + whole                                                   # what belongs to no piece keeps a number of its own
+    out[deep] = lab[deep]
+    i, rest = np.where(deep)[0], np.where(ok & ~deep)[0]
+    if len(i) and len(rest):
+        d, j = cKDTree(c[i]).query(c[rest])
+        near = (d < 2.5 * wide) & (whole[rest] == whole[i[j]])
+        out[rest[near]] = lab[i[j[near]]]
+    return np.unique(out, return_inverse=True)[1]
+
+
+def flat(c, area, k, lines, wide):
+    """a lid lies across the opening. A piece that runs along the arm or leg is a wall"""
+    for (p, q), w in zip(lines, wide):
+        h = c[k] @ ((q - p) / np.linalg.norm(q - p))
+        o = np.argsort(h)
+        part = np.cumsum(area[k][o]) / area[k].sum()
+        if np.ptp(np.interp([0.05, 0.95], part, h[o])) < 2.4 * w:
+            return True
+    return False
+
+
+def closes(R, lines, wide, face, lab, c, area, count=61, back=0.04):
+    """Sends rays through the middle of the body towards the opening. A real lid stops most of them; the border of an open shaft or a fold in a sleeve does not.
+    Gives the pieces that are lids, and for every piece the share of the rays it stops"""
+    i = np.arange(count) + 0.5
+    r, a = np.sqrt(i / count), i * 2.39996                                                                    # spots spread evenly over a disc
+    hits = []
+    for (p, q), w in zip(lines, wide):
+        u = (q - p) / np.linalg.norm(q - p)
+        x = np.cross(u, [0, 1.0, 0])
+        x /= np.linalg.norm(x)
+        o = p - back * u + 0.55 * w * r[:, None] * (np.cos(a)[:, None] * x + np.sin(a)[:, None] * np.cross(u, x))
+        at, end = np.zeros(count), np.linalg.norm(q - p) + back
+        for _ in range(16):
+            t, tri = R.hit(o + at[:, None] * u, np.repeat(u[None], count, 0), np.maximum(end - at, 1e-6))
+            ok = np.isfinite(t) & (at < end)
+            if not ok.any():
+                break
+            at = np.where(ok, at + np.where(ok, t, 0) + 2e-4, end)
+            k = np.where(ok & (face[np.maximum(tri, 0)] > 0.3))[0]
+            hits += zip(k, lab[tri[k]], at[k])
+    if not hits:
+        return [], {}
+    ray, piece, t = (np.array(x) for x in zip(*hits))
+    names = np.unique(piece)
+    rays = {i: set(ray[piece == i]) for i in names}
+    where = {i: np.median(t[piece == i]) for i in names}
+    share = {i: len(set().union(*(rays[j] for j in names if abs(where[i] - where[j]) < 0.05))) / count for i in names}      # a lid can consist of several pieces side by side
+    good = [i for i in names if share[i] >= 0.5 and len(rays[i]) >= 0.2 * count and flat(c, area, lab == i, lines, wide)]
+    return [i for i in names if any(abs(where[i] - where[j]) < 0.05 for j in good)], share                    # with the scraps next to it
+
+
 def open_lids(g):
     """removes the faces that close the openings: they face along the body, and the body passes through them"""
     man = mannequin()
@@ -48,13 +121,21 @@ def open_lids(g):
     c, n = X[F].mean(1), face_normals(X, F)
     sd = np.minimum(S.signed(c)[0], S.signed(X)[0][F].max(1))
     pairs = face_pairs(F)
+    shared = (F[pairs[:, 0]][:, :, None] == F[pairs[:, 1]][:, None, :]).any(2)
+    middle = (X[F[pairs[:, 0]]] * shared[..., None]).sum(1) / np.maximum(shared.sum(1), 1)[:, None]           # middle of the edge both faces share
     area = np.linalg.norm(face_normals(X, F, unit=False), axis=1)
     lid = np.zeros(len(F), bool)
+    rays, g.lids = Rays(X, F), []                                                                             # g.lids: (opening, cm2, share of the rays, removed?)
+    whole = sd
     shoes = g.slot == "Lower" and min(covered(g, ENDS["Lower"]).values()) > 0.6
     for name, a, b, facing, reach in openings(g.slot):
         side = np.ones(len(F), bool)
         if name[-1] in "LR":
             side = c[:, 0] * (1 if name[-1] == "L" else -1) > 0
+            Q = limb(("arm" if name.startswith("cuff") else "leg") + name[-1])                                # only what lies inside this arm or leg can close it, not what lies inside the chest
+            sd = np.maximum(whole, np.minimum(Q.signed(c)[0], Q.signed(X)[0][F].max(1)))
+        else:
+            sd = whole
         lines = [(a, b)]
         if name.startswith("cuff"):
             s = "Left" if name[-1] == "L" else "Right"
@@ -76,23 +157,86 @@ def open_lids(g):
         across = best / np.maximum(radius, 1e-6)                                                              # 0 = at the bone, 1 = at the skin
         ok = near & (face > 0.45) & (sd < 0.02)
         soft = np.einsum("ij,ij->i", n[pairs[:, 0]], n[pairs[:, 1]]) > np.cos(np.radians(40))
-        k = ok[pairs].all(1) & soft
-        _, lab = connected_components(sp.coo_matrix((np.ones(k.sum()), (pairs[k, 0], pairs[k, 1])), shape=(len(F),) * 2), directed=False)
         core = near & inside & (face > 0.5) & (across < 0.55)                                                 # a lid crosses the middle of the body, a fold of cloth does not
+        lab = pieces(c, pairs, middle, ok, soft, core)
         a_core, a_all, a_in = (np.bincount(lab, weights=area * w) for w in (core, ok, ok & inside))
         hit = (a_core > 0.12 * a_all) & (a_in > 0.45 * a_all) & (a_core > 0)
-        lid |= (hit[lab] & ok) | (core & (across < 0.4))
+        T = S if name in ("neck", "waist") else Q
+        wide = []
+        for p, q in lines:                                                                                    # how thick this part of the body is
+            r, _, t = along(T.p, p, q)
+            t = t / np.linalg.norm(q - p)
+            wide.append(np.median(r[(t > 0.05) & (t < 0.95) & (r < 0.3)]))
+        real, share = closes(rays, lines, wide, face, lab, c, area, back=-0.05 if name.startswith("shaft") else 0.04)
+        if name.startswith("cuff") and g.slot == "Upper":                                                     # the armhole of a vest is closed sideways
+            arm = man.J[s + "Arm"]
+            more, other = closes(rays, [(arm * [0.4, 1, 1] - [0, 0, 0.02], arm * [2.0, 1, 1] - [0, 0, 0.02])], [0.06], face, lab, c, area, back=0.0)
+            more = [i for i in more if flat(c, area, lab == i, lines, wide)]
+            real, share = real + more, {i: max(share.get(i, 0), other.get(i, 0)) for i in {*share, *other}}
+        real = np.isin(lab, real)
+        now = (hit[lab] & ok) | (core & (across < 0.4))
+        g.lids += [(name, round(float(area[now & (lab == i)].sum() / 2 * 1e4)), round(share.get(i, 0.0), 2), bool(real[lab == i][0])) for i in np.unique(lab[now])]
+        lid |= real & now
     # what is left of the lids: small pieces deep inside
     keep = ~lid
     if lid.any():
         k = keep[pairs].all(1)
         _, lab = connected_components(sp.coo_matrix((np.ones(k.sum()), (pairs[k, 0], pairs[k, 1])), shape=(len(F),) * 2), directed=False)
-        deep = np.bincount(lab, weights=area * (sd < -0.012)) > 0.9 * np.bincount(lab, weights=area)
+        deep = np.bincount(lab, weights=area * (whole < -0.012)) > 0.9 * np.bincount(lab, weights=area)
         small = np.bincount(lab, weights=area) < 0.01 * area.sum()
         lid |= keep & deep[lab] & small[lab]
     g.opened = int(lid.sum())
-    keep_faces(g, ~lid)
+    if g.opened:
+        g.X, keep = trim(X, F, ~lid)
+        keep_faces(g, keep)
     return g
+
+
+def trim(X, F, keep, rows=4):
+    """a border that follows the triangles looks torn: teeth are cut off and the border is pulled straight, the cloth beside it gives way softly"""
+    key = lambda e: np.sort(e, 1) @ np.array([len(X), 1])
+    old = key(border_edges(F))
+    side = np.stack([key(F[:, [i, (i + 1) % 3]]) for i in range(3)], 1)
+    keep = keep.copy()
+    for r in range(4):
+        b = border_edges(F[keep])
+        b = b[~np.isin(key(b), old)]
+        teeth = keep & (np.isin(side, key(b)).sum(1) >= 2)
+        if r == 3 or not teeth.any():
+            break
+        keep &= ~teeth
+    if not len(b):
+        return X, keep
+    n = len(X)
+    A = sp.coo_matrix((np.ones(2 * len(b)), (np.r_[b[:, 0], b[:, 1]], np.r_[b[:, 1], b[:, 0]])), shape=(n, n)).tocsr()
+    line = np.asarray(A.sum(1)).ravel() == 2                                                                  # points in the middle of a border; ends and crossings stay
+    Y = X
+    for _ in range(10):                                                                                       # there and back a little: smooth, but not smaller
+        Y = smooth(Y, A, 1, 0.5, line)
+        Y = smooth(Y, A, 1, -0.52, line)
+    U = Y - X
+    U = smooth(U, adjacency(n, F[keep]), rows, 0.6, ~line)
+    return X + U, keep
+
+
+def plain(g, points):
+    """a new piece of cloth gets one single colour, a little darker than the cloth around it, like a lining.
+    points: numbers in g.V. Gives the place in the texture (UV) and the material of the point that fits best"""
+    if not hasattr(g, "colour"):
+        of = np.zeros(len(g.V), int)
+        of[g.F] = g.mat[:, None]
+        g.colour, g.of = np.full((len(g.V), 3), 0.5), of
+        for i, m in enumerate(g.materials):
+            if m.get("base"):
+                P = np.asarray(picture(m["base"], 1024))[..., :3]
+                k = of == i
+                uv = np.floor((g.UV[k] % 1.0) * [P.shape[1], P.shape[0]]).astype(int)
+                g.colour[k] = P[np.minimum(uv[:, 1], P.shape[0] - 1), np.minimum(uv[:, 0], P.shape[1] - 1)]
+    points = np.asarray(points)
+    points = points[points < len(g.colour)]
+    C = g.colour[points]
+    p = points[np.abs(C - 0.8 * np.median(C, 0)).sum(1).argmin()]
+    return g.UV[p], int(g.of[p])
 
 
 def fill_holes(g, longest=0.6):
@@ -109,7 +253,6 @@ def fill_holes(g, longest=0.6):
     bones = [(man.J[a], man.J[c]) for a, c in (("Hips", "Spine"), ("Spine", "Spine2"), ("Spine2", "Head"), *((s + a, s + c) for s in ("Left", "Right") for a, c in (("Arm", "ForeArm"), ("ForeArm", "Hand"), ("UpLeg", "Leg"), ("Leg", "Foot"))))]
     newF, newFw, newmat, V, UV, X = [], [], [], [g.V], [g.UV], [g.X]
     nv, nx, closed = len(g.V), len(g.X), 0
-    mat = np.tile(g.mat, 3)
     invs = [g.inv]
     while after:
         start = next(iter(after))
@@ -131,13 +274,13 @@ def fill_holes(g, longest=0.6):
         axis = min(along(m[None], a, c)[0][0] for a, c in bones)
         if length > longest or (axis < 0.6 * wide and length > 0.12):
             continue
-        k = len(loop)
-        for i in loop:                                                                                        # a fan around the middle, every triangle in the colour of its border point
+        colour, material = plain(g, ev[loop, 1])
+        for i in loop:                                                                                        # a fan around the middle
             a, c = ev[i, 1], ev[i, 0]
             V.append(np.stack([g.V[a], g.V[c], g.V[ev[loop, 1]].mean(0)]))
-            UV.append(np.repeat(g.UV[a][None], 3, 0))
+            UV.append(np.repeat(colour[None], 3, 0))
             invs.append(np.array([e[i, 1], e[i, 0], nx]))
-            newF.append([nv, nv + 1, nv + 2]), newFw.append([e[i, 1], e[i, 0], nx]), newmat.append(mat[i])
+            newF.append([nv, nv + 1, nv + 2]), newFw.append([e[i, 1], e[i, 0], nx]), newmat.append(material)
             nv += 3
         X.append(m[None])
         g.W, g.anchor = np.concatenate([g.W, g.W[e[loop, 1]].mean(0)[None]]), np.append(g.anchor, g.anchor[e[loop[0], 1]])
@@ -166,22 +309,24 @@ def patch(g, largest=0.045):
     for _ in range(2):                                                                                         # two rows more, so that the piece ends below the cloth
         v = np.zeros(len(man.V), bool)
         v[man.F[island]] = True
-        island = v[man.F].any(1)
+        island |= v[man.F].any(1) & ~open_
     F = man.F[island]
+    piece = connected_components(sp.coo_matrix((np.ones(len(k2 := face_pairs(F))), (k2[:, 0], k2[:, 1])), shape=(len(F),) * 2), directed=False)[1]
     u, inv = np.unique(F, return_inverse=True)
     F = inv.reshape(-1, 3)
     P = man.V[u] + vertex_normals(man.V, man.F)[u] * 0.004
-    near = cKDTree(g.V[g.F].mean(1) if False else g.X).query(P[F].mean(1))[1]                                  # the closest point of the cloth gives the colour
     first = np.empty(len(g.X), int)
     first[g.inv] = np.arange(len(g.V))
-    of = np.zeros(len(g.X), int)
-    of[g.Fw] = g.mat[:, None]
+    near = first[cKDTree(g.X).query(P[F].mean(1))[1]]                                                          # the closest points of the cloth give the colour
+    UV, mat = np.zeros((len(F), 2)), np.zeros(len(F), int)
+    for i in range(piece.max() + 1):
+        UV[piece == i], mat[piece == i] = plain(g, near[piece == i])
     a, b = len(g.V), len(g.X)
     g.V = np.concatenate([g.V, P[F].reshape(-1, 3)])
-    g.UV = np.concatenate([g.UV, np.repeat(g.UV[first[near]], 3, 0)])
+    g.UV = np.concatenate([g.UV, np.repeat(UV, 3, 0)])
     g.F = np.concatenate([g.F, a + np.arange(3 * len(F)).reshape(-1, 3)])
     g.Fw, g.inv, g.X = np.concatenate([g.Fw, b + F]), np.concatenate([g.inv, b + F.ravel()]), np.concatenate([g.X, P])
-    g.mat = np.concatenate([g.mat, of[near]])
+    g.mat = np.concatenate([g.mat, mat])
     g.W = np.concatenate([g.W, man.W[u]])
     g.anchor = np.concatenate([g.anchor, skin_samples()[0].tree.query(man.V[u])[1]])
     g.notes.append(f"{g.patched} open spot(s) in the cloth were closed. If they belong to the design, set \"patch\": false.")
@@ -229,6 +374,7 @@ def reach(g):
 
 def finer(g, longest=0.028):
     """raw garments have a few very large triangles; round body parts would poke through the middle of them"""
+    vars(g).pop("colour", None)
     X, Fw, F, src, pw, pv = refine(g.X, g.Fw, g.F, longest)
     first = len(g.X)
     for kw, kv in zip(pw, pv):
@@ -266,6 +412,7 @@ def drop_lining(g, gap=0.045):
 
 
 def keep_faces(g, keep):
+    vars(g).pop("colour", None)
     g.F, g.Fw, g.mat = g.F[keep], g.Fw[keep], g.mat[keep]
     used = np.zeros(len(g.X), bool)
     used[g.Fw] = True

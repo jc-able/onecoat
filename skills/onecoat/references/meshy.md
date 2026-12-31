@@ -35,7 +35,7 @@ Prompt:
 - **Underwear, because** everything a hero is made with stays on them forever, below the clothes.
 - **Hair short or tied, because** long hair goes through every collar.
 - **Different body types** make the point of a wardrobe: slim, heavy, muscular, tall, child. Change only that part of the prompt.
-- Settings: `pose_mode` `a-pose`, remeshing on with a target of about 30,000 triangles. A model may have at most 380,000 triangles to be rigged.
+- Settings: `pose_mode` `a-pose`, remeshing on with a target of about 30,000 triangles. A model may have at most 380,000 triangles to be rigged. More than 45,000 are simplified to 35,000 by `onecoat`, because every hero is loaded in the game.
 
 Command line, version 1:
 
@@ -83,6 +83,6 @@ meshy text-to-3d create --prompt "..." --should-remesh --target-polycount 10000 
 meshy image-to-3d create --image-url ./coat.png --should-remesh --target-polycount 10000 --wait -o my_game/clothes/Upper_Red_Coat.glb
 ```
 
-Clothes are **not** rigged in Meshy. The program gives them the skeleton of every hero.
+Clothes are **not** rigged in Meshy. The program gives them the skeleton of every hero, and simplifies garments with more than 16,000 triangles to 12,000.
 
 What works well: close-fitting to medium-wide clothes, armour made of plates, coats to the knee, short skirts, belts and pouches that are part of the garment. What works less well: long wide dresses, capes, very thick fur, big shoulder pads, straps that hang loose.

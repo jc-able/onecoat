@@ -1,4 +1,6 @@
 """Moves heroes and clothes, and finds out what can be seen while they move."""
+import copy
+
 import numpy as np
 
 from .garment import BETA, skin_samples
@@ -173,6 +175,54 @@ def room(name, garments, pairs):
     return np.maximum(smooth(more, A, 12, 0.5), 0) * np.where(g.clear < 0.6 * g.clear.max(), 0.6, 1.0)          # what is left of a lining stays below
 
 
+def tucked(f, others):
+    """the garment as it looks together with the others: trousers in boots and sleeves in gloves are drawn in"""
+    for n in others:
+        if n in getattr(f, "tuck", {}):
+            g = copy.copy(f)
+            g.X = f.tuck[n]
+            return g
+    return f
+
+
+def tuck(h, garments, fits, low, top):
+    """the points of the inner garment, drawn in so far that it goes into the outer one. None if there is nothing to do"""
+    g, f, man, S = garments[low], fits[low], mannequin(), skin_samples()[0]
+    T = man.F[S.tri]
+    P = np.einsum("ij,ijk->ik", S.bar, h.T[T])                                                               # the skin of this hero
+    N = np.einsum("ij,ijk->ik", S.bar, vertex_normals(h.T, man.F)[T])
+    N /= np.maximum(np.linalg.norm(N, axis=1, keepdims=True), 1e-9)
+    off = f.X - P[g.anchor]
+    d = np.linalg.norm(off, axis=1)
+    cloth = d < 0.07 * h.size                                                                                 # a skirt that hangs further away is not meant
+    area = closed(bulk(garments[top]) > 0, margin=0.0)
+    if not cloth.any() or not (area[g.anchor] & cloth).any():
+        return None
+    k = np.where(area)[0]
+    t = Rays(fits[top].X, garments[top].Fw).hit(P[k], N[k], 0.12)[0]                                          # how much room there is in the boot
+    k, t = k[np.isfinite(t)], t[np.isfinite(t)]
+    if len(k) < 20:
+        return None
+    room = np.maximum(t - 0.005 * h.size, 0.002)
+    tree = cKDTree(P[k])
+    room = np.minimum(room, room[tree.query(P[k], k=min(12, len(k)))[1]].min(1))
+    limit = np.full(len(P), np.inf)
+    near = np.where(tree.query(P)[0] < 0.14 * h.size)[0]
+    for part in np.array_split(near, max(1, len(near) * len(k) // 4_000_000)):                                # above the boot the cloth gets its own width back little by little
+        limit[part] = (room + 0.55 * np.linalg.norm(P[part, None] - P[None, k], axis=2)).min(1)
+    thick = np.zeros(len(P))
+    np.maximum.at(thick, g.anchor[cloth], d[cloth])
+    dist, i = cKDTree(S.p).query(S.p, k=14, workers=-1)
+    thick = np.where(dist < 0.026, thick[i], 0).max(1)
+    share = np.minimum(1, limit / np.maximum(thick, 1e-6))[g.anchor]
+    share = 1 - (1 - share) * np.clip((0.10 * h.size - d) / (0.03 * h.size), 0, 1)
+    A = adjacency(len(g.X), g.Fw, g.links)
+    share = np.minimum(1, smooth(share, A, 6, 0.5))
+    if ((1 - share) * d).max() < 0.002:
+        return None
+    return P[g.anchor] + off * share[:, None]
+
+
 def under(h, garments, fits, skin, pairs):
     """{(inner, outer): triangles of the inner garment to leave out}, because the outer one covers them or because they would come through it"""
     man, out = mannequin(), {}
@@ -186,8 +236,9 @@ def under(h, garments, fits, skin, pairs):
         spot[n] = net[g.Fw].mean(1)
         at[n] = centre.query(spot[n], workers=-1)[1]
     for low, top in pairs:
-        g, f, X = garments[low], fits[low], fits[top].X
+        g, f, X = garments[low], tucked(fits[low], [top]), fits[top].X
         hide = skin[top][at[low]].copy()
+        into = top in getattr(fits[low], "tuck", {})
         if garments[top].slot == "Upper" and garments[low].slot == "Lower":
             hide &= ~hem(bulk(garments[top]) > 0, 0.075)[g.anchor[g.Fw]].any(1)                               # a coat swings: what is just above its hem may be seen from below
         c = f.X[g.Fw].mean(1)
@@ -199,7 +250,8 @@ def under(h, garments, fits, skin, pairs):
         outside = np.isfinite(t) & (np.einsum("ij,ij->i", N[np.maximum(tri, 0)], to[k]) < 0) & (t < 0.05)
         hide[k[outside]] = True                                                                               # the outer cloth runs between this triangle and the skin
         if garments[top].slot in ("Feet", "Hands"):
-            hide |= closed(bulk(garments[top]) > 0)[g.anchor[g.Fw]].all(1)
+            deep = closed(bulk(garments[top]) > 0, margin=0.03 if into else 0.012)[g.anchor[g.Fw]].all(1)
+            hide = deep if into else deep | hide                                                              # what is tucked in may be seen a few centimetres deep
         if hide.any() and area[skin[low] & skin[top]].sum() + outside.sum() > 0:
             out[low, top] = hide
     return out

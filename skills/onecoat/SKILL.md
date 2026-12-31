@@ -7,7 +7,7 @@ description: Make characters with swappable clothes for a Godot game out of Mesh
 
 **Meshy makes** the models, the skeletons and the animations. **The `onecoat` program does the rest:** it places every garment on a mannequin, sews a fitted copy for every hero, leaves out the skin below, checks the clothes while the hero moves, and writes a Godot project with a dressing room and a place to run around. You run commands, look at pictures and adjust. Do not fit anything by hand or in Blender.
 
-**Meshy is needed** to make new models: an account at [meshy.ai](https://www.meshy.ai) with credits. Someone who already has rigged heroes and clothes as GLB files can start at step 3.
+**Meshy is needed** to make new models: an account at [meshy.ai](https://www.meshy.ai) with credits. Someone who already has rigged heroes and clothes as GLB files needs no Meshy: set up (step 1), sort the files into the folders as shown in step 2, then go on with step 3.
 
 ## Ground rules
 
@@ -44,7 +44,7 @@ Read [references/meshy.md](references/meshy.md) before you generate anything. It
 | **Hero** | one human-shaped figure, whole body, A-pose or T-pose, arms clear of the body, barefoot, in plain tight underwear, short or tied hair | clothes sit on top of other clothes, arms stick to the coat |
 | | rigged by Meshy, GLB, with skin | the program refuses the file and says so |
 | **Garment** | **one garment per model**, empty, no person, no mannequin, complete at the back | parts in the wrong place, holes |
-| | 5,000 to 15,000 triangles | slow, or too coarse to bend |
+| | 5,000 to 15,000 triangles | fewer: too coarse to bend. More: simplified by the program (clothes to 12,000, heroes to 35,000) |
 | **Trousers** | without shoes | shoes cannot be swapped |
 | **Boots, gloves** | one pair in one model | the program mirrors a single one |
 
@@ -62,6 +62,8 @@ my_game/
 
 `Upper` shirts, jackets, coats, armour, dresses · `Lower` trousers, skirts, shorts · `Feet` shoes, boots, sandals · `Hands` gloves, gauntlets. Names become labels in the game: `Upper_Red_Coat` is shown as "Red Coat".
 
+Meshy's own file names can stay for heroes: the program finds the skeleton and the animations by itself, and a single file that ends in `_Merged_Animations.glb` is enough. Clothes need the names above. If you want a hero to have a certain height, write it into `my_game/onecoat.json`: `{"heroes": {"Mia": {"height": 1.65}}}` (metres).
+
 Start small: **one hero and two garments**, then build. Generate the rest when the first ones look right.
 
 ## 3. Build
@@ -76,15 +78,18 @@ Results: `my_game/game` (the Godot project) and `my_game/report/report.html` (fo
 
 ## 4. Check
 
-1. Read `report/report.json`: `summary`, `not_used`, then `to_do`. Every entry in `to_do` has the garment, the worst hero, a picture and a command to try first.
-2. **Look at every picture** `report/pictures/<Hero>__outfits.jpg`, then at the pictures named in `to_do`. Each row shows front, back, moving and one more moment.
-3. Look for what numbers do not see: sleeve or trouser length, a garment turned back to front or upside down, one that is much too big or small, a missing piece, wrong colours.
+1. Read `report/report.json`: `summary` (single garments and pairs worn together), `not_used`, then `to_do`. Every entry in `to_do` has the garment, the worst hero, a picture and a command to try first.
+2. **Look at the pictures, also when everything is green.** Green only says that little clips. It does not say that the garment looks right. Open `report/pictures/<Hero>__outfits.jpg` for every hero, `report/pictures/<Hero>__<Garment>.jpg` for every garment on at least two different body types, and the pictures named in `to_do`. Each row shows front, back, moving and the worst moment.
+3. Look for what numbers do not see: a hole or a ragged edge, a lump, sleeve or trouser length, a garment turned back to front or upside down, one that is much too big or small, two shoes on one foot, a missing piece, wrong colours. Compare with the model you downloaded: is the flaw in there as well?
 4. Check that Godot reads everything, and take pictures in the real game:
 
 ```bash
 onecoat play my_game --check
-onecoat look my_game --hero Mia --wear Upper_Red_Coat,Lower_Jeans --anim running --time 0.3 --angle 30 -o look.png
+onecoat look my_game --hero Mia --wear Upper_Red_Coat,Lower_Jeans --anim run --time 0.3 --angle 30 -o look.png
+onecoat look my_game --hero Mia --wear Lower_Jeans,Feet_Boots --zoom 3 --height 0.15 --angle 25 -o boots.png
 ```
+
+Take one close-up (`--zoom 3`) per garment, at the edges: neck, hem, cuffs, top of the boots. `--height` is where the camera looks, 0 = feet, 1 = head. `--anim idle`, `walk` and `run` work for every hero, whatever Meshy called the files. `--anim Stand` is a still pose.
 
 **What the colours mean** (part of the visible character that is wrong while it moves): green below 0.3 %, yellow below 1 %, red above. Yellow is often invisible in the game: look at the picture before you change anything.
 
@@ -97,19 +102,21 @@ onecoat adjust my_game Upper_Red_Coat --looser 5 --build
 onecoat adjust my_game Upper_Red_Coat --reset --build
 ```
 
+A new value **replaces** the old one of the same option, it is not added to it: after `--size 1.1`, a further 5 % is `--size 1.155`. Options you do not name stay as they are, `--reset` clears them all. The settings are in `my_game/onecoat.json`.
+
 | You see | Try first | Then |
 |---|---|---|
 | Skin or a shirt comes through | `--looser 5` | `--size 1.04` |
 | Skin comes through gloves or boots | `--size 1.06` | `--replace` |
 | Trousers come through a coat | coat `--looser 8` | trousers `--looser -3` |
-| Trousers come through boots | boots `--size 1.05` | |
+| Trousers come through boots, sleeves through gloves (they are tucked in by the program) | boots or gloves `--size 1.05` | |
 | Garment too big, stands off | `--looser -4` | `--size 0.95` |
 | Sits too low, too high, too far forward | `--up 15`, `--up -15`, `--forward -10` (millimetres) | |
 | Worn back to front or sideways | `--turn 180`, `--turn 90`, `--turn -90` (degrees) | |
 | You look into the hollow body | `--looser -3` | generate the garment again |
 | Sleeves or trouser legs were shortened or stretched on purpose of the design | `--keep-length` | |
-| A closed end was cut open that should stay closed | `--keep-closed` | |
-| A deliberate gap (cut-out, torn shirt) was filled with cloth | `--no-patch` | |
+| A hole or a ragged edge that the downloaded model does not have, or a closed end that was cut open | `--keep-closed` | |
+| A lump or a plain patch after "open spots were closed", or a deliberate gap (cut-out, torn shirt) that was filled | `--no-patch` | |
 | The hand should stay visible in a fingerless glove | `--no-replace` | |
 
 [references/flaws.md](references/flaws.md) explains each case, and when it is better to **generate the model again** than to adjust. Two failed tries are enough: a bad model stays bad.

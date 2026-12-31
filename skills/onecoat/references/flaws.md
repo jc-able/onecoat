@@ -1,6 +1,8 @@
 # Flaws: what they look like, what helps
 
-Order of work: **look at the picture, change one thing, build, look again.** Compare the number in `report.json` before and after, and undo what did not help (`--reset`). Settings are written to `my_game/onecoat.json`, one entry per garment, and count for all heroes.
+Order of work: **look at the picture, change one thing, build, look again.** Compare the number in `report.json` before and after, and undo what did not help (`--reset`). Settings are written to `my_game/onecoat.json`, one entry per garment, and count for all heroes. A new value replaces the old one of the same option.
+
+First question for every flaw: **is it in the downloaded model too?** Then only a new model or a new texture helps. If not, the program made it, and one of the options below helps.
 
 ## Clipping
 
@@ -9,7 +11,8 @@ Order of work: **look at the picture, change one thing, build, look again.** Com
 | spots of skin on a shirt or coat, mostly at the shoulder, chest or seat | the cloth lies very close and moves less than the skin | `--looser 5`, up to `10` |
 | skin at the edge of gloves or boots | the hand or foot is bigger than the model | `--size 1.06`, then `--replace` (the glove takes the place of the hand) |
 | trousers shine through the hem of a coat | both stand off equally far | coat `--looser 8`, or trousers `--looser -3` |
-| trousers shine through boots | boots are narrow | boots `--size 1.05` |
+| trousers shine through boots, sleeves through gloves | the program tucks them in, but the boot is narrower than the leg | boots or gloves `--size 1.05` |
+| trousers with built-in shoes stick out of the boots | two shoes on one foot | generate the trousers again, "no shoes" |
 | arm goes into a wide coat while walking | a stiff body part, the animation knows nothing about the coat | another animation with arms further out, or `--size 0.95` |
 | a skirt or a long coat is cut by the thigh while running | cloth follows the bones, it does not swing | a shorter garment, or live with it |
 
@@ -23,13 +26,15 @@ Order of work: **look at the picture, change one thing, build, look again.** Com
 | sleeves end at the wrist but were meant to be short of it (or longer) | `--keep-length` |
 | the neck, a sleeve or a leg is still closed | generate it again with "empty and hollow, open at the neck and the sleeves" |
 | something was cut open that should be closed (a mitten, a hood) | `--keep-closed` |
+| both shoes on one foot, or one huge shoe | the program read the pair as a single shoe. In the model, both must stand next to each other, toes to the front, without touching. Generate it again that way |
 | a boot or glove exists only for one side | the program mirrors it. With letters or a left-right design, generate a pair |
 
 ## Holes and surfaces
 
 | Picture | What helps |
 |---|---|
-| "open spot(s) in the cloth were closed" in the report | Meshy left a hole, the program filled it with cloth in a plain matching colour. Fine if you do not notice it. If the gap belongs to the design: `--no-patch` |
+| "open spot(s) in the cloth were closed" in the report | Meshy left a hole, the program filled it with cloth in a plain matching colour. Fine if you do not notice it. If you see a lump, or if the gap belongs to the design: `--no-patch` |
+| a hole or a ragged edge that the download does not have | the program cuts lids off at the neck, the waist, the sleeves and the legs, and took too much. `--keep-closed` |
 | one looks into the hollow body from below or from the side | `--looser -3`, else generate again |
 | ragged edges at the neck or the hem | they come from the model. "clean straight hem" in the prompt helps |
 | blurry or wrong colours | the texture of the model. In Meshy, texture it again without making a new shape |

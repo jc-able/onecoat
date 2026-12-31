@@ -128,8 +128,9 @@ def samples(g, count=2600, keep=None):
     return S.p, fn[S.tri]
 
 
-def search(q, qn, body, starts, free, prior=None, log=None):
-    """coarse search over many starts, then a fine one from the best few. body(pose) -> Body and the points that must be covered"""
+def search(q, qn, body, starts, free, prior=None, lean=lambda x: 0.0):
+    """coarse search over many starts, then a fine one from the best few. body(pose) -> Body and the points that must be covered.
+    lean(x) decides between solutions that fit equally well, it does not move them"""
     tree = cKDTree(q)
     made = {}
 
@@ -144,7 +145,7 @@ def search(q, qn, body, starts, free, prior=None, log=None):
         B, cover = get({k: round(float(v), 1) for k, v in pose.items()})
         return misfit(q, qn, tree, B, cover, s, t) + (prior(x, s, t) if prior else 0)
 
-    scored = sorted(((cost(np.array(x)), tuple(x)) for x in starts), key=lambda c: c[0])
+    scored = sorted(((cost(np.array(x)) + lean(x), tuple(x)) for x in starts), key=lambda c: c[0])
     best, tried = None, []
     for c, x in scored:
         if len(tried) == 4:
@@ -155,7 +156,7 @@ def search(q, qn, body, starts, free, prior=None, log=None):
         x = np.array(x, float)
         simplex = np.vstack([x] + [x + np.eye(len(x))[i] * STEP[i] for i in range(len(x))])
         r = minimize(cost, x, method="Nelder-Mead", options=dict(initial_simplex=simplex, maxfev=260, xatol=1e-3, fatol=2e-3))
-        if best is None or r.fun < best.fun:
+        if best is None or r.fun + lean(r.x) < best.fun + lean(best.x):
             best = r
     return best
 
@@ -262,7 +263,8 @@ def place_upper(g):
                 starts.append((np.log(s), 0.0, 1.42 + dz - top * s, arm, 0.0, 0.0, 0.0))
     free = lambda x: (np.exp(x[0]) * np.exp([x[4], x[5], 0.0]), np.array([0, x[1], x[2]]), dict(arm=np.clip(x[3], -25, 75), elbow=np.clip(x[6], -30, 30)))
     prior = lambda x, s, t: 6 * (x[4] ** 2 + x[5] ** 2) + 0.0004 * x[6] ** 2 + 40 * max(0, abs(x[1]) - 0.03) + 30 * max(0, abs(x[4]) - 0.2)
-    r = search(q, qn, body, starts, free, prior)
+    lean = lambda x: 0.00025 * max(0, x[3] - 5) ** 2                                                        # arms that hang down are more likely than lifted ones: they must not go through wide shoulder plates
+    r = search(q, qn, body, starts, free, prior, lean)
     s, t, pose = free(r.x)
     g.fit = dict(size=np.round(s, 3).tolist(), move=np.round(t, 3).tolist(), misfit=round(float(r.fun), 2), **{k: round(float(v), 1) for k, v in pose.items()})
     g.X = g.X * s + t

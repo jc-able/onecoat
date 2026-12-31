@@ -338,8 +338,8 @@ class Writer:
         self.materials[name] = len(self.j["materials"]) - 1
         return self.materials[name]
 
-    def add_mesh(self, name, V, F, UV, N, mat=None, materials=(None,), JI=None, JW=None, group=None):
-        """group: number of the hide group of every face; it is stored in the second UV set, so any engine can read it"""
+    def add_mesh(self, name, V, F, UV, N, mat=None, materials=(None,), JI=None, JW=None, group=None, shapes=None):
+        """group: number of the hide group of every face; it is stored in the second UV set, so any engine can read it. shapes: {name: (V, N)}, other positions of the same points (blend shapes)"""
         mat = np.zeros(len(F), int) if mat is None else mat
         group = np.zeros(len(F), int) if group is None else group
         prims = []
@@ -357,8 +357,10 @@ class Writer:
             p = dict(attributes=a, indices=self.put(inv.ravel(), "<u4", "SCALAR", 34963))
             if material is not None:
                 p["material"] = material
+            if shapes:
+                p["targets"] = [dict(POSITION=self.put((x[v] - V[v]) @ TO_GLTF.T, "<f4", "VEC3", 34962, True), NORMAL=self.put((y[v] - N[v]) @ TO_GLTF.T, "<f4", "VEC3", 34962)) for x, y in shapes.values()]
             prims.append(p)
-        self.j["meshes"].append(dict(name=name, primitives=prims))
+        self.j["meshes"].append(dict(name=name, primitives=prims) | (dict(weights=[0.0] * len(shapes), extras=dict(targetNames=list(shapes))) if shapes else {}))
         n = dict(name=name, mesh=len(self.j["meshes"]) - 1)
         if JI is not None:
             n["skin"] = 0

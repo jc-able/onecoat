@@ -140,8 +140,9 @@ func _take(job: Dictionary) -> String:
 			return "%s cannot wear '%s', it was not fitted to this hero" % [hero_name, item]
 
 	var clip := str(job.get("anim", hero.clip_for("idle")))
-	if clip != "" and not clip in hero.animations():
+	if clip != "" and hero.find_animation(clip) == "":
 		return "%s has no animation '%s'. Animations: %s" % [hero_name, clip, ", ".join(hero.animations())]
+	clip = hero.find_animation(clip) if clip != "" else ""
 	var time := float(job.get("time", 0.0))
 	if view == "play" and clip != hero.clip_for("idle"):
 		var player := hero.get_parent()                 # really walk or run there
