@@ -47,7 +47,7 @@ First question for every flaw: **is it in the downloaded model too?** See it fro
 | Message or picture | Reason |
 |---|---|
 | "no file with a skeleton" | the hero was not rigged, or was downloaded without skin. Rig it in Meshy, take the GLB |
-| clothes sit fine, but the hero's own shirt shows | the hero was generated with clothes on. Generate in underwear |
+| clothes sit fine, but the hero's own shirt shows | the hero was generated with loose or thick clothes on. Generate in the plain, tight sports outfit |
 | fingers or arms are pulled along by the coat | arms too close to the body in the model. Generate with "arms clearly away from the body" |
 | the hero only stands and breathes | no idle animation in the folder, the program made a calm stand. The build says which animations are missing |
 

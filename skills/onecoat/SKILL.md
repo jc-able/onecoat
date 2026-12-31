@@ -41,7 +41,7 @@ Read [references/meshy.md](references/meshy.md) before you generate anything. It
 
 | | Must be true | Otherwise |
 |---|---|---|
-| **Hero** | one human-shaped figure, whole body, A-pose or T-pose, arms clear of the body, barefoot, in plain tight underwear, short or tied hair | clothes sit on top of other clothes, arms stick to the coat |
+| **Hero** | one human-shaped figure, whole body, A-pose or T-pose, arms clear of the body, barefoot, in a plain skin-tight sports outfit, short or tied hair | clothes sit on top of other clothes, arms stick to the coat |
 | | rigged by Meshy, GLB, with skin | the program refuses the file and says so |
 | **Garment** | **one garment per model**, empty, no person, no mannequin, complete at the back | parts in the wrong place, holes |
 | | 5,000 to 15,000 triangles | fewer: too coarse to bend. More than 16,000: simplified to 12,000 by the program (heroes: more than 45,000 to 35,000). The report can show more than that, because cloth gets finer triangles where it bends |
