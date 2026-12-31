@@ -105,6 +105,7 @@ onecoat adjust my_game Upper_Red_Coat --reset --build
 | Trousers come through boots | boots `--size 1.05` | |
 | Garment too big, stands off | `--looser -4` | `--size 0.95` |
 | Sits too low, too high, too far forward | `--up 15`, `--up -15`, `--forward -10` (millimetres) | |
+| Worn back to front or sideways | `--turn 180`, `--turn 90`, `--turn -90` (degrees) | |
 | You look into the hollow body | `--looser -3` | generate the garment again |
 | Sleeves or trouser legs were shortened or stretched on purpose of the design | `--keep-length` | |
 | A closed end was cut open that should stay closed | `--keep-closed` | |

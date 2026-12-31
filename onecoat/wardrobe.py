@@ -8,6 +8,7 @@ import shutil
 import sys
 import time
 from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
 
 import numpy as np
@@ -25,6 +26,25 @@ def find(project):
     heroes = {f.stem if f.is_file() else f.name: f for f in sorted((p / "heroes").glob("*")) if (f.is_dir() and any(f.rglob("*.glb"))) or f.suffix.lower() == ".glb"}
     clothes = {f.stem: f for f in sorted((p / "clothes").rglob("*.glb"))}
     return heroes, clothes
+
+
+def unusable(project):
+    """files that lie in the folders but cannot be read, with the reason"""
+    p, out = Path(project), {}
+    good = {f.stem for f in p.glob("*/**/*.glb")} | {f.name for f in (p / "heroes").glob("*") if f.is_dir() and any(f.rglob("*.glb"))}
+    for f in [*(p / "heroes").glob("*"), *(p / "clothes").rglob("*")]:
+        if f.is_file() and f.stem not in good and f.suffix.lower() in (".fbx", ".obj", ".gltf", ".usdz", ".stl", ".blend", ".3mf", ".dae", ".ply"):
+            out[f.name] = "only GLB files can be used. In Meshy choose the format GLB when downloading"
+        elif f.is_file() and f.suffix.lower() in (".zip", ".rar", ".7z"):
+            out[f.name] = "this is an archive. Unpack it first"
+        elif f.is_dir() and f.parent.name == "heroes" and f.name not in good and any(f.iterdir()):
+            out[f.name] = "there is no GLB file in this folder. In Meshy choose the format GLB when downloading"
+    return out
+
+
+def reason(e):
+    """one plain sentence for everything that can go wrong with one model"""
+    return str(e) if isinstance(e, glb.ModelError) else f"the file seems to be damaged or unusual, download it again ({type(e).__name__}: {str(e)[:120]})"
 
 
 def settings(project):
@@ -72,18 +92,18 @@ def make_hero(project, name, path, opts):
 
 def make_garment(project, name, path, opts):
     def make():
-        g = garment.load(path, opts.get("slot"))
+        g = garment.load(path, opts.get("slot"), opts.get("turn", 0))
         g.name = name
         garment.place(g)
         return g
-    g, old = cached(project, "garment", name, fingerprint(path, opts.get("slot"), code=("geo.py", "glb.py", "hero.py", "garment.py")), make)
+    g, old = cached(project, "garment", name, fingerprint(path, opts.get("slot"), opts.get("turn", 0), code=("geo.py", "glb.py", "hero.py", "garment.py")), make)
     return fit.shape(g, opts), old
 
 
 def step_hero(project, name, path, opts):
     t = time.time()
     h, old = make_hero(project, name, path, opts)
-    return dict(name=name, seconds=round(time.time() - t, 1), cached=old, height=round(float(h.height), 3), quality=h.quality, clips=list(h.clips))
+    return dict(name=name, seconds=round(time.time() - t, 1), cached=old, height=round(float(h.height), 3), quality=h.quality, notes=h.notes, clips=list(h.clips))
 
 
 def step_garment(project, name, path, opts):
@@ -303,7 +323,9 @@ def build(project, out=None, log=print, only=None):
         raise glb.ModelError(f"Put at least one hero into {p / 'heroes'} and one garment into {p / 'clothes'}.")
     conf = settings(p)
     ho, go = conf.get("heroes", {}), conf.get("clothes", {})
-    result = dict(heroes={}, clothes={}, problems={})
+    result = dict(heroes={}, clothes={}, problems=unusable(p))
+    for n, why in result["problems"].items():
+        log(f"  {n}: NOT USED. {why}")
     for v in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "VECLIB_MAXIMUM_THREADS", "MKL_NUM_THREADS"):
         os.environ.setdefault(v, "1")
     with ProcessPoolExecutor(workers(max(len(heroes) + len(clothes), 1))) as ex:
@@ -315,9 +337,11 @@ def build(project, out=None, log=print, only=None):
                 r = j.result()
                 result[kind][n] = r
                 log(f"  {'hero' if kind == 'heroes' else 'garment'} {n}: ready" + ("" if r["cached"] else f" ({r['seconds']:.0f} s)"))
-            except glb.ModelError as e:
-                result["problems"][n] = str(e)
-                log(f"  {n}: NOT USED. {e}")
+            except BrokenProcessPool:
+                raise
+            except Exception as e:
+                result["problems"][n] = reason(e)
+                log(f"  {n}: NOT USED. {reason(e)}")
         good_h, good_c = {n: f for n, f in heroes.items() if n in result["heroes"]}, {n: f for n, f in clothes.items() if n in result["clothes"]}
         if not good_h or not good_c:
             raise glb.ModelError("Nothing left to build, see the messages above.")
@@ -331,11 +355,23 @@ def build(project, out=None, log=print, only=None):
         shutil.rmtree(report, ignore_errors=True)
         jobs = {ex.submit(step_outfit, p, out, report, n, f, ho.get(n, {}), good_c, go): n for n, f in good_h.items()}
         for j in as_completed(jobs):
-            r = j.result()
+            try:
+                r = j.result()
+            except BrokenProcessPool:
+                raise
+            except Exception as e:
+                n = jobs[j]
+                result["problems"][n] = reason(e)
+                result["heroes"].pop(n)
+                good_h.pop(n)
+                log(f"  {n}: NOT USED. {reason(e)}")
+                continue
             entries[r["name"]] = r["entry"]
             result["heroes"][r["name"]] |= dict(checks=r["checks"], pairs=r["pairs"])
             count = [sum(c["rating"] == x for c in r["checks"].values()) for x in ("green", "yellow", "red")]
             log(f"  {r['name']}: {len(r['checks'])} garments fitted and checked, {count[0]} green, {count[1]} yellow, {count[2]} red ({r['seconds']:.0f} s)")
+    if not good_h:
+        raise glb.ModelError("Nothing left to build, see the messages above.")
     items = [dict(name=n, slot=result["clothes"][n]["slot"], label=label(n, result["clothes"][n]["slot"])) for n in good_c]
     data = dict(version=1, made_with=f"onecoat {__version__}", slots=[s for s in garment.SLOTS + garment.BETA if any(i["slot"] == s for i in items)], heroes=[entries[n] for n in good_h], items=items)
     (out / "wardrobe" / "wardrobe.json").write_text(json.dumps(data, indent=1), "utf-8")

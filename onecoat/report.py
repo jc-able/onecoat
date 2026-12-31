@@ -39,7 +39,7 @@ def places(r):
             text, options = attempt(slot[a], c["pierced"], c["holes"])
             change = a
         else:
-            text, change, options = f"{a} comes through {b} a little.", b, "--size 1.05" if slot[b] in ("Feet", "Hands") else "--looser 5"
+            text, change, options = f"{a} comes through {b} a little.", b, "--size 1.05" if slot[b] in ("Feet", "Hands") else "--looser 8"
         todo.append(dict(rating=c["rating"], item=a, **(dict(together_with=b) if b else {}), clipping_percent=round(much, 2), worst_hero=hero, heroes=[h for _, h, _ in sorted(found, key=lambda t: -t[0])], what=text,
                          try_first=f'onecoat adjust "{r["project"]}" {change} {options} --build', picture=f"pictures/{hero}__{a}" + (f"__{b}" if b else "") + ".jpg"))
     return sorted(todo, key=lambda d: (-ORDER.index(d["rating"]), -d["clipping_percent"]))
@@ -50,7 +50,7 @@ def write(folder, r):
     folder.mkdir(parents=True, exist_ok=True)
     heroes, clothes, todo = r["data"]["heroes"], r["data"]["items"], places(r)
     small = dict(summary={k: sum(c["rating"] == k for h in heroes for c in r["heroes"][h["name"]]["checks"].values()) for k in ORDER}, to_do=todo, not_used=r["problems"],
-                 heroes={h["name"]: dict(height=r["heroes"][h["name"]]["height"], animations=r["heroes"][h["name"]]["clips"], clothes=r["heroes"][h["name"]]["checks"], pairs=r["heroes"][h["name"]]["pairs"]) for h in heroes},
+                 heroes={h["name"]: dict(height=r["heroes"][h["name"]]["height"], notes=r["heroes"][h["name"]].get("notes", []), animations=r["heroes"][h["name"]]["clips"], clothes=r["heroes"][h["name"]]["checks"], pairs=r["heroes"][h["name"]]["pairs"]) for h in heroes},
                  clothes={n: {k: v for k, v in c.items() if k in ("slot", "fit", "notes", "triangles")} for n, c in r["clothes"].items()})
     (folder / "report.json").write_text(json.dumps(small, indent=1), "utf-8")
     e = html.escape

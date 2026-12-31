@@ -17,6 +17,7 @@ It comes with a **skill for AI agents** (Claude Code, Codex, Cursor and others),
 - A **Meshy account with credits**. Meshy is needed to make the models. A hero with skeleton and one animation costs about 38 credits, a garment about 30.
 - **[uv](https://docs.astral.sh/uv/)**, a small tool that installs Python programs.
 - **[Godot](https://godotengine.org) 4.4** or newer, to play.
+- A computer with a Mac (Apple chip), Windows or Linux (64-bit). So far it was only tested on a Mac, with Godot 4.6.
 
 ## With an AI agent
 
@@ -80,7 +81,7 @@ Everything runs on your own computer. OneCoat uploads nothing.
 onecoat adjust my_game Upper_Red_Coat --looser 5 --build
 ```
 
-`--size`, `--up`, `--forward`, `--looser` and a few switches cover most cases. [All flaws and what helps](skills/onecoat/references/flaws.md).
+`--size`, `--up`, `--forward`, `--turn`, `--looser` and a few switches cover most cases. [All flaws and what helps](skills/onecoat/references/flaws.md).
 
 ## How well does it work?
 
@@ -91,7 +92,7 @@ Tested with the clothes and heroes of a real project, straight from Meshy and wi
 | Every garment on every hero | **128 of 128** | 0 | 0 |
 | Two garments together (coat over trousers, trousers in boots ...) | **296 of 315** | 19 | 0 |
 
-Green means that less than 0.3 % of the visible character is wrong while it walks and runs, yellow less than 1 %. The build took a bit over two minutes on a MacBook with M4. The same clothes also fitted a child of 1.05 m, a giant of 2.38 m, a dwarf and heroes in T-pose (30 of 30 green); these were altered versions of the same heroes.
+Green means that less than 0.3 % of the visible character is wrong while it walks and runs, yellow less than 1 %. The build took a bit over two minutes on a Mac mini with M4 and 16 GB. The same clothes also fitted a child of 1.05 m, a giant of 2.38 m, a dwarf and heroes in T-pose (30 of 30 green); these were altered versions of the same heroes.
 
 **It is not magic.** Wide dresses, capes, thick fur and stiff big armour clip more than close-fitting clothes. Clothes bend with the skeleton, they do not swing by themselves. Heroes must be human-shaped, with the arms away from the body. A bad model stays bad: then generate it again.
 

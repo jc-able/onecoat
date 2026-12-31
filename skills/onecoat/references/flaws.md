@@ -18,7 +18,8 @@ Order of work: **look at the picture, change one thing, build, look again.** Com
 | Picture | What helps |
 |---|---|
 | far too big or too small, sits at the wrong height | the program misread the garment. `--size 0.9` / `1.1`, `--up`, `--forward`. In `onecoat.json` a size can also be three numbers: `"size": [1.0, 1.1, 1.0]` for width, depth, height |
-| looks backwards or upside down | the model does not face the front. Generate it again, or turn it in Meshy and export it again |
+| worn back to front, or sideways | the model does not look to the front. `--turn 180`, or `--turn 90` / `--turn -90` |
+| upside down | generate it again |
 | sleeves end at the wrist but were meant to be short of it (or longer) | `--keep-length` |
 | the neck, a sleeve or a leg is still closed | generate it again with "empty and hollow, open at the neck and the sleeves" |
 | something was cut open that should be closed (a mitten, a hood) | `--keep-closed` |

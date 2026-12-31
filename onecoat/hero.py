@@ -7,9 +7,10 @@ from pathlib import Path
 import numpy as np
 from scipy.sparse.csgraph import dijkstra
 
-from . import glb
+from . import glb, simplify
 from .geo import *
 
+HEAVY, LIGHT = 45000, 35000                                             # heroes with more triangles than HEAVY are simplified to LIGHT
 BONES = ["Hips", "Spine", "Spine1", "Spine2", "Neck", "Head"] + [s + b for s in ("Left", "Right") for b in ("Shoulder", "Arm", "ForeArm", "Hand", "UpLeg", "Leg", "Foot", "ToeBase")]
 CHILD = {"Hips": "Spine", "Spine": "Spine1", "Spine1": "Spine2", "Spine2": "Neck", "Neck": "Head", "Head": None}
 for _s in ("Left", "Right"):
@@ -103,6 +104,10 @@ def load(folder_or_file, height=None):
         raise glb.ModelError(f"{p.name}: no file with a skeleton. Rig the hero in Meshy first (meshy rigging create) and put rigged_character.glb there.")
     best = max(models, key=lambda m: (m.materials != [] and m.materials[0]["base"] is not None, "rig" in m.name.lower(), len(m.F)))
     h = Hero()
+    h.notes = []
+    if len(best.F) > HEAVY:
+        n = simplify.simplify(best, LIGHT)
+        h.notes.append(f"the model had {n:,} triangles, it was made lighter: {len(best.F):,}")
     h.name, h.m, h.S = (p.stem if p.is_file() else p.name), best, glb.skeleton(best)
     h.V, h.F, h.UV, h.mat, h.materials = best.V, best.F, best.UV, best.mat, best.materials
     tall = np.ptp(h.V[:, 2])

@@ -22,7 +22,7 @@ clothes/            one GLB per garment. The first word says where it belongs:
 onecoat.json        optional wishes, for example {{"clothes": {{"Upper_Red_Coat": {{"looser": 4}}}}}}
 """
 WISHES = dict(size=(float, "larger or smaller, 1.05 = 5 %% larger"), up=(float, "millimetres up (minus = down)"), forward=(float, "millimetres forward (minus = back)"), left=(float, "millimetres to the hero's left (boots and gloves: outwards)"),
-              looser=(float, "millimetres more air everywhere (minus = tighter)"))
+              looser=(float, "millimetres more air everywhere (minus = tighter)"), turn=(float, "degrees around the upright axis, if the model does not look to the front: 180, 90 or -90"))
 SWITCHES = dict(patch="close holes in the cloth with cloth", replace="glove or boot takes the place of the whole hand or foot", keep_length="leave the length of sleeves and legs as it is", keep_closed="do not cut openings for neck, arms and legs")
 
 
@@ -44,7 +44,7 @@ def new(a):
 
 def build(a):
     from .glb import ModelError
-    from .wardrobe import build as run
+    from .wardrobe import BrokenProcessPool, build as run
     file = open(a.log, "w", buffering=1, encoding="utf-8") if a.log else None
 
     def say(*words):
@@ -56,6 +56,10 @@ def build(a):
         r = run(a.project, a.game, log=say)
     except ModelError as e:
         say(f"STOP: {e}")
+        say("finished: error")
+        return 1
+    except BrokenProcessPool:
+        say("STOP: a part of the program was stopped from outside, mostly because the memory was full. Close other programs and run the same command again, finished models are remembered.")
         say("finished: error")
         return 1
     except Exception as e:

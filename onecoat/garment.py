@@ -9,12 +9,13 @@ import re
 import numpy as np
 from scipy.optimize import minimize
 
-from . import glb
+from . import glb, simplify
 from .geo import *
 from .hero import BONES, PARTS, mannequin, skin
 
 SLOTS = ("Upper", "Lower", "Feet", "Hands")                             # finished
 BETA = ("Head", "Back", "Waist")                                        # may work, no promises
+HEAVY, LIGHT = 16000, 12000                                             # models with more triangles than HEAVY are simplified to LIGHT
 GAP = 0.008                                                             # metres of air between skin and cloth the placement aims for
 WORDS = dict(Upper=("upper", "top", "shirt", "tshirt", "coat", "jacket", "vest", "hoodie", "sweater", "armor", "chest", "torso", "robe", "tunic", "dress"), Lower=("lower", "bottom", "pants", "trousers", "jeans", "shorts", "skirt", "leggings", "legs"),
              Feet=("feet", "foot", "boots", "boot", "shoes", "shoe", "sneakers", "sandals", "flippers"), Hands=("hands", "hand", "gloves", "glove", "gauntlets", "gauntlet", "mittens", "bracers"),
@@ -35,8 +36,16 @@ class Garment:
     """V, F, UV, mat, materials as in the file; X = the welded points where they are now, Fw = triangles of the welded points"""
 
 
-def load(path, slot=None):
+def load(path, slot=None, turn=0):
     m = glb.read(path)
+    if m.skin is not None:
+        raise glb.ModelError("this model has a skeleton, so it looks like a hero. Heroes belong into the folder heroes, and clothes are not rigged in Meshy")
+    notes = []
+    if len(m.F) > HEAVY:
+        n = simplify.simplify(m, LIGHT)
+        notes.append(f"the model had {n:,} triangles, it was made lighter: {len(m.F):,}")
+    if turn:                                                                                             # the model does not look to the front
+        m.V = m.V @ axis_angle((0, 0, 1), turn).T
     g = Garment()
     g.name, g.path = Path(path).stem, Path(path)
     g.slot = slot or slot_of(g.name)
@@ -50,7 +59,7 @@ def load(path, slot=None):
     g.X, g.Fw = g.V[g.first], g.inv[g.F]
     ok = (g.Fw[:, 0] != g.Fw[:, 1]) & (g.Fw[:, 1] != g.Fw[:, 2]) & (g.Fw[:, 0] != g.Fw[:, 2])
     g.F, g.Fw, g.mat = g.F[ok], g.Fw[ok], g.mat[ok]
-    g.notes = []
+    g.notes = notes
     return g
 
 
@@ -173,6 +182,19 @@ def hollow(g, q, up=(0.25, 0.4, 0.55)):
     return max(out) if out else None
 
 
+def loop(q):
+    """centre and radius of the widest opening seen from above that is closed all around. None if there is none"""
+    p, best = q[:, :2], None
+    for x in np.linspace(p[:, 0].min(), p[:, 0].max(), 25)[3:-3]:
+        for y in np.linspace(p[:, 1].min(), p[:, 1].max(), 25)[3:-3]:
+            d = p - [x, y]
+            far = np.linalg.norm(d, axis=1)
+            seen = np.bincount(((np.arctan2(d[:, 1], d[:, 0]) + np.pi) / (2 * np.pi) * 15.999).astype(int), minlength=16) > 0
+            if seen.sum() >= 14 and far.min() > 0.12 and (best is None or far.min() > best[2]):
+                best = x, y, far.min()
+    return best
+
+
 def place_beta(g):
     """BETA: hats and hair, backpacks, belts and pouches become stiff parts on one bone. Often they need size, up and forward by hand"""
     man, q = mannequin(), g.X
@@ -182,9 +204,16 @@ def place_beta(g):
         r = np.ptp(head[:, 0]) / 2
         inner = hollow(g, q)
         s = r * 1.12 / inner if inner and inner > 0.12 else 2.5 * r / np.ptp(q[:, 0])
-        if re.search(r"mask|goggle|glasses|visor", g.name.lower()):                                             # worn in front of the face
-            s = min(s, 2.3 * r / np.ptp(q[:, 0]))
-            move = np.array([c[0], head[:, 1].min() - 0.012 - q[:, 1].min() * s, low + 0.5 * (top - low)])
+        if re.search(r"mask|goggle|glasses|visor", g.name.lower()):                                             # worn in front of the face, a strap goes around the head
+            eyes = low + 0.56 * (top - low)
+            ring = loop(q)
+            wide = head[np.abs(head[:, 2] - eyes) < 0.02]
+            if ring:
+                s = (np.ptp(wide[:, 0]) + np.ptp(wide[:, 1])) / 4 * 1.1 / ring[2]
+                move = np.array([c[0] - ring[0] * s, wide[:, 1].mean() - ring[1] * s, eyes])
+            else:
+                s = min(s, 2.3 * r / np.ptp(q[:, 0]))
+                move = np.array([c[0], wide[:, 1].min() - 0.012 - q[:, 1].min() * s, eyes])
         else:
             move = np.array([c[0], c[1], low + 0.62 * (top - low) - q[:, 2].min() * s])
         bone = "Head"
@@ -284,29 +313,56 @@ def unpose(g, parts, pose, matrices=None, pick=None):
 
 # ------------------------------------------------------------------ boots and gloves: left and right are placed one after the other
 
+def cut_length(X, F, u, at):
+    """how much cloth the upright plane x*u = at goes through"""
+    d = X @ u - at
+    d = np.where(np.abs(d) < 1e-9, 1e-9, d)
+    f = F[(np.sign(d[F]).sum(1) % 3) != 0]
+    if not len(f):
+        return 0.0
+    s = np.sign(d[f])
+    lone = np.where(s[:, 0] == s[:, 1], 2, np.where(s[:, 0] == s[:, 2], 1, 0))                                # the corner that is alone on its side
+    r = np.arange(len(f))
+    p, a, b = f[r, lone], f[r, (lone + 1) % 3], f[r, (lone + 2) % 3]
+    cross = lambda q: X[p] + (X[q] - X[p]) * (d[p] / (d[p] - d[q]))[:, None]
+    return float(np.linalg.norm(cross(a) - cross(b), axis=1).sum())
+
+
 def halves(g):
     """True for every point of the left half (the wearer's left, which is on the right in a front view). A single boot or glove gets a mirrored twin"""
     c = g.X[g.Fw].mean(1)
     area = np.linalg.norm(face_normals(g.X, g.Fw, unit=False), axis=1)
-    n, best = 48, None
-    for angle in (0, 15, -15, 30, -30, 45, -45, 60, -60):                                                    # the line between the two may be slanted
+    best = None
+    for angle in (0, 10, -10, 20, -20, 30, -30, 45, -45, 60, -60):                                           # the line between the two may be slanted
         u = np.array([np.cos(np.radians(angle)), np.sin(np.radians(angle)), 0])
         x = c @ u
-        lo, hi = (g.X @ u).min(), (g.X @ u).max()
-        hist = np.bincount(np.clip(((x - lo) / (hi - lo) * n).astype(int), 0, n - 1), weights=area, minlength=n)
-        middle = np.arange(int(n * 0.3), int(n * 0.7))
-        k = middle[hist[middle].argmin()]
-        share, gap = hist[:k].sum() / hist.sum(), hist[k] / np.median(hist[hist > 0]) + 0.002 * abs(angle)
-        if 0.25 < share < 0.75 and (best is None or gap < best[0]):
-            best = gap, x > lo + (k + 0.5) / n * (hi - lo)
-    if best is not None and best[0] < 0.3:                                                                    # a pair with a gap (or a narrow bridge) between the two
+        order = np.argsort(x)
+        share = np.cumsum(area[order]) / area.sum()
+        spots = np.searchsorted(share, np.linspace(0.34, 0.66, 17))
+        middle = np.arange(spots[0], spots[-1])
+        gap = middle[np.diff(x[order])[middle].argmax()]                                                     # and the widest gap
+        for k in (gap, *spots):
+            part, at = share[k], (x[order[k]] + x[order[k + 1]]) / 2
+            cost = cut_length(g.X, g.Fw, u, at) + 0.0005 * abs(angle) + 0.1 * abs(part - 0.5)
+            if best is None or cost < best[0]:
+                best = cost, x > at
+    if best[0] < 0.9:                                                                                        # a pair with a gap (or a narrow bridge) between the two. A single boot is cut through much more
         side = best[1]
+        group = components(len(g.X), g.Fw)[1][g.Fw[:, 0]]                                                           # parts that hang together stay together, unless they are the bridge
+        n = group.max() + 1
+        on = np.bincount(group, weights=area * side, minlength=n) / np.maximum(np.bincount(group, weights=area, minlength=n), 1e-12)
+        side = np.where(on[group] > 0.9, True, np.where(on[group] < 0.1, False, side))
         both = np.zeros(len(g.X), int)
         np.bitwise_or.at(both, g.Fw.ravel(), np.repeat(np.where(side, 1, 2), 3))
         if (both == 3).any():                                                                                 # joined in the middle: cut the bridge
             mixed = (both[g.Fw] == 3).any(1)
             drop_faces(g, ~mixed)
-            c, side = c[~mixed], side[~mixed]
+            side = side[~mixed]
+            group = components(len(g.X), g.Fw)[1][g.Fw[:, 0]]                                                 # and what is left of it
+            size = np.bincount(group, weights=area[~mixed])
+            keep = size[group] > 0.002 * area.sum()
+            drop_faces(g, keep)
+            side = side[keep]
         left = np.zeros(len(g.X), bool)
         left[g.Fw[side]] = True
         return left
@@ -325,6 +381,11 @@ def halves(g):
 
 def drop_faces(g, keep):
     g.F, g.Fw, g.mat = g.F[keep], g.Fw[keep], g.mat[keep]
+
+
+def settle(cost, x, step, times, args=()):
+    """the best place near x"""
+    return minimize(cost, x, args=args, method="Nelder-Mead", options=dict(initial_simplex=np.vstack([x] + [x + np.eye(len(x))[i] * step[i] for i in range(len(x))]), maxfev=times, xatol=1e-3, fatol=2e-3))
 
 
 def place_feet(g):
@@ -371,16 +432,20 @@ def place_feet(g):
         p = d["B"].p[d["B"].part >= 8][:, :2]
         d["centre"] = (p.max(0) + p.min(0)) / 2
         long = np.linalg.norm(np.ptp(p, axis=0))
-        starts = [np.array([np.log(long * f / d["size"]), 0, y, a, 0]) for f in (0.95, 1.1, 1.3, 1.6) for y in (-0.03, 0.02) for a in (0, 25, -25, 50, -50, 80, -80, 120, -120, 180)]
-        d["best"] = None
-        for x in sorted(starts, key=lambda x: cost(x, d))[:4]:
-            r = minimize(cost, x, args=(d,), method="Nelder-Mead", options=dict(initial_simplex=np.vstack([x] + [x + np.eye(5)[i] * step[i] for i in range(5)]), maxfev=220, xatol=1e-3, fatol=2e-3))
-            d["best"] = r if d["best"] is None or r.fun < d["best"].fun else d["best"]
+        starts = [np.array([np.log(long * f / d["size"]), 0, y, a, 0]) for f in (0.95, 1.1, 1.3, 1.6, 2.1) for y in (-0.03, 0.02) for a in (0, 25, -25, 50, -50, 80, -80, 120, -120, 180)]
+        d["tries"] = [settle(cost, x, step, 220, (d,)) for x in sorted(starts, key=lambda x: cost(x, d))[:4]]
+    L, R = side["Left"], side["Right"]                                                                        # a pair is worn alike: what fits one foot best is also tried on the other
+    for d, o in ((L, R), (R, L)):
+        x, own = min(o["tries"], key=lambda r: r.fun).x, min(d["tries"], key=lambda r: r.fun).x
+        d["more"] = settle(cost, np.r_[x[0], -x[1], x[2], own[3], x[4]], step * 0.5, 160, (d,))
+    for d in (L, R):
+        d["tries"].append(d["more"])
+    L["best"], R["best"] = min(((a, b) for a in L["tries"] for b in R["tries"]), key=lambda p: p[0].fun + p[1].fun + 25 * abs(p[0].x[2] - p[1].x[2]) + 4 * abs(p[0].x[0] - p[1].x[0]))
     size = np.array([np.mean([d["best"].x[0] for d in side.values()])])                                       # both boots get the same size
     X = g.X.copy()
     for d in side.values():
         x = d["best"].x
-        r = minimize(cost, x, args=(d, size), method="Nelder-Mead", options=dict(initial_simplex=np.vstack([x] + [x + np.eye(5)[i] * step[i] * 0.5 for i in range(5)]), maxfev=160, xatol=1e-3, fatol=2e-3))
+        r = settle(cost, x, step * 0.5, 160, (d, size))
         s, R, t = free(r.x, d, size)
         X[d["pick"]] = ((g.X[d["pick"]] - d["mid"]) * s) @ R.T + t
         d["fun"], d["turn"] = float(r.fun), float((r.x[3] + 180) % 360 - 180)
