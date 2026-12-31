@@ -4,7 +4,8 @@ import json
 from pathlib import Path
 
 ORDER = ("green", "beta", "yellow", "red")
-COLOUR = dict(green="#4f9d69", yellow="#e0a526", red="#d9534f", beta="#8aa5a3")
+COLOUR = dict(green="#4f9d69", yellow="#e0a526", red="#d9534f", beta="#8aa5a3", question="#f28c38")
+FIRST = ("red", "question", "yellow")                                    # order of the things to do
 STYLE = """body{font:16px/1.5 system-ui,sans-serif;margin:0;background:#eaf3f1;color:#143c42}main{max-width:1320px;margin:auto;padding:28px}h1{color:#0f4c4f;margin:0 0 4px}h2{color:#0f4c4f;margin:40px 0 8px}
 .wide{overflow-x:auto}table{border-collapse:separate;border-spacing:4px}th{text-align:left;font-weight:600;padding:4px 8px}td{border-radius:8px;padding:6px 8px;color:#fff;text-align:center}td a{color:#fff;text-decoration:none}
 .card{background:#fdf3e3;border-radius:14px;padding:14px 18px;margin:12px 0}.card img,.note img{max-width:100%;border-radius:8px;display:block;margin-top:8px}.dot{display:inline-block;width:13px;height:13px;border-radius:50%;margin-right:7px}small{color:#4a7377}
@@ -54,13 +55,14 @@ def places(r):
         todo.append(dict(rating=c["rating"], item=a, **(dict(together_with=b) if b else {}), clipping_percent=round(much, 2), worst_hero=hero, heroes=[h for _, h, _ in sorted(found, key=lambda t: -t[0])], what=text,
                          try_first=f'onecoat adjust "{r["project"]}" {change} {options} --build', picture=f"pictures/{hero}__{a}" + (f"__{b}" if b else "") + ".jpg"))
     for n, c in r["clothes"].items():
-        t = c.get("fit", {}).get("to_front")
-        if t and any(n in x.get("checks", {}) for x in r["heroes"].values()):
+        asks, t = list(c.get("fit", {}).get("asks", [])), c.get("fit", {}).get("to_front")
+        if t:
+            asks.insert(0, (f"The model looked to the side, so the program turned it by {t} degrees. Does it look to the front in the picture?", f"onecoat adjust {{project}} {{name}} --turn {-t} --build"))
+        if asks and any(n in x.get("checks", {}) for x in r["heroes"].values()):
             hero, worst = max(((h, x["checks"][n]["pierced"] + x["checks"][n]["holes"]) for h, x in r["heroes"].items() if n in x.get("checks", {})), key=lambda y: y[1])
-            todo = [d for d in todo if d["item"] != n or "together_with" in d]
-            todo.append(dict(rating="yellow", item=n, clipping_percent=round(worst, 2), worst_hero=hero, heroes=list(r["heroes"]), what=f"The model looked to the side, so the program turned it by {t} degrees. Look at the picture: is it worn back to front?",
-                             try_first=f'onecoat adjust "{r["project"]}" {n} --turn {-t} --build', picture=f"pictures/{hero}__{n}.jpg"))
-    return sorted(todo, key=lambda d: (-ORDER.index(d["rating"]), -d["clipping_percent"]))
+            todo = [d for d in todo if d["item"] != n or "together_with" in d]                                 # first the answer, then the numbers count
+            todo += [dict(rating="question", item=n, clipping_percent=round(worst, 2), what=text, if_not=command.replace("{project}", f'"{r["project"]}"').replace("{name}", n), picture=f"pictures/{hero}__{n}.jpg") for text, command in asks]
+    return sorted(todo, key=lambda d: (FIRST.index(d["rating"]), -d["clipping_percent"]))
 
 
 def write(folder, r):
@@ -90,6 +92,9 @@ def write(folder, r):
         o.append("<h2>Worth a look</h2><p>Look at the picture first. If you see nothing wrong, leave it.</p>")
         for d in todo:
             name = f"<b>{e(d['item'])}</b>" + (f" under <b>{e(d['together_with'])}</b>" if "together_with" in d else "")
+            if d["rating"] == "question":
+                o.append(f"<div class=note>{dot('question')}{name}: {e(d['what'])}<br>If not: <code>{e(d['if_not'])}</code><img loading=lazy src='{e(d['picture'])}'></div>")
+                continue
             o.append(f"<div class=note>{dot(d['rating'])}{name}: {e(d['what'])} Worst on {e(d['worst_hero'])} ({d['clipping_percent']} %), {len(d['heroes'])} of {many(len(heroes), 'hero', 'heroes')}.<br>Try: <code>{e(d['try_first'])}</code><img loading=lazy src='{e(d['picture'])}'></div>")
     for i in clothes:
         o.append(f"<h2 id='{e(i['name'])}'>{e(i['name'])}</h2>" + "".join(f"<div class=note>{e(t)}</div>" for t in r["clothes"][i["name"]]["notes"]))

@@ -242,25 +242,26 @@ func _put_on(item: String) -> void:
 
 # Every triangle carries a number (stored in UV2.x). The wardrobe lists for every item which numbers it covers.
 # Leaving those triangles out is what keeps skin from poking through the clothes.
-# "tuck" names the shape a garment takes together with another one: trousers in boots, sleeves in gloves.
+# "tuck" names the shape a garment takes together with another one: trousers in boots or under a coat, sleeves in gloves.
 func _hide_covered(part: MeshInstance3D, rules: Dictionary, tuck := {}) -> void:
 	var hidden := {}
-	var shape := -1
+	var shapes: Array[int] = []
 	for item: String in _worn:
 		for number: float in rules.get(item, []):
 			hidden[int(number)] = true
 		if tuck.has(item):
-			shape = int(tuck[item])
+			shapes.append(int(tuck[item]))
+	shapes.sort()
 	if not part.has_meta("full_mesh"):
 		part.set_meta("full_mesh", part.mesh)
-	elif part.get_meta("hidden").hash() == hidden.hash() and part.get_meta("shape") == shape:
+	elif part.get_meta("hidden").hash() == hidden.hash() and part.get_meta("shapes") == shapes:
 		return                                      # nothing changed for this part
 	part.set_meta("hidden", hidden)
-	part.set_meta("shape", shape)
-	part.mesh = _mesh_without(part.get_meta("full_mesh"), hidden, shape)
+	part.set_meta("shapes", shapes)
+	part.mesh = _mesh_without(part.get_meta("full_mesh"), hidden, shapes)
 
 
-static func _mesh_without(full: Mesh, hidden: Dictionary, shape := -1) -> ArrayMesh:
+static func _mesh_without(full: Mesh, hidden: Dictionary, shapes: Array[int] = []) -> ArrayMesh:
 	var mesh := ArrayMesh.new()
 	for surface: Dictionary in _sorted_triangles(full):
 		var index := PackedInt32Array()
@@ -271,12 +272,35 @@ static func _mesh_without(full: Mesh, hidden: Dictionary, shape := -1) -> ArrayM
 			continue
 		var arrays: Array = surface.arrays.duplicate()
 		arrays[Mesh.ARRAY_INDEX] = index
-		if shape >= 0 and shape < surface.shapes.size():
-			arrays[Mesh.ARRAY_VERTEX] = surface.shapes[shape][Mesh.ARRAY_VERTEX]
-			arrays[Mesh.ARRAY_NORMAL] = surface.shapes[shape][Mesh.ARRAY_NORMAL]
+		if not shapes.is_empty() and shapes.max() < surface.shapes.size():
+			var drawn_in := _drawn_in(surface, shapes)
+			arrays[Mesh.ARRAY_VERTEX] = drawn_in[0]
+			arrays[Mesh.ARRAY_NORMAL] = drawn_in[1]
 		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays, [], {}, surface.flags)
 		mesh.surface_set_material(mesh.get_surface_count() - 1, surface.material)
 	return mesh
+
+
+# Points and normals of a garment below others. Boots and a long coat can both draw in the same trousers:
+# then the one that draws in more counts, point by point.
+static func _drawn_in(surface: Dictionary, shapes: Array[int]) -> Array:
+	var first: Array = surface.shapes[shapes[0]]
+	if shapes.size() == 1:
+		return [first[Mesh.ARRAY_VERTEX], first[Mesh.ARRAY_NORMAL]]
+	var key := str(shapes)
+	if not surface.drawn_in.has(key):
+		var free: PackedVector3Array = surface.arrays[Mesh.ARRAY_VERTEX]
+		var points: PackedVector3Array = first[Mesh.ARRAY_VERTEX].duplicate()      # a copy: the shape itself stays as it is
+		var normals: PackedVector3Array = first[Mesh.ARRAY_NORMAL].duplicate()
+		for shape: int in shapes.slice(1):
+			var other: PackedVector3Array = surface.shapes[shape][Mesh.ARRAY_VERTEX]
+			var other_normals: PackedVector3Array = surface.shapes[shape][Mesh.ARRAY_NORMAL]
+			for i in free.size():
+				if free[i].distance_squared_to(other[i]) > free[i].distance_squared_to(points[i]):
+					points[i] = other[i]
+					normals[i] = other_normals[i]
+		surface.drawn_in[key] = [points, normals]
+	return surface.drawn_in[key]
 
 
 # Sorts the triangles of a mesh by their number. Slow in GDScript, so it is done once per mesh and kept.
@@ -302,6 +326,7 @@ static func _sorted_triangles(full: Mesh) -> Array:
 		surfaces.append({
 			"arrays": arrays,
 			"shapes": full.surface_get_blend_shape_arrays(s),
+			"drawn_in": {},
 			"groups": groups,
 			"flags": full.surface_get_format(s) & Mesh.ARRAY_FLAG_USE_8_BONE_WEIGHTS,
 			"material": full.surface_get_material(s),

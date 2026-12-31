@@ -149,6 +149,9 @@ def read(path):
     m.V, m.F, m.UV = np.concatenate(V), np.concatenate(F), np.concatenate(UV)
     m.JI, m.JW, m.mat = np.concatenate(JI), np.concatenate(JW), np.concatenate(mat)
     m.materials = [material(g, k) for k in range(len(g.j.get("materials", [])))]
+    if (m.mat < 0).any():                                                                                # a model without colours, for example a shape made to try out a prompt
+        m.mat = np.where(m.mat < 0, len(m.materials), m.mat)
+        m.materials.append(dict(base=None, normal=None, orm=None, emissive=None, color=(0.55, 0.55, 0.52, 1.0), metallic=0.0, roughness=0.9))
     m.skin = skin
     return m
 
@@ -308,6 +311,22 @@ class Writer:
         self.j["accessors"].append(d)
         return len(self.j["accessors"]) - 1
 
+    def put_moves(self, d, limits=False):
+        """how far every point moves. Only the points that do move are written down"""
+        k = np.where((np.abs(d) > 1e-5).any(1))[0]
+        if len(k) > 0.7 * len(d):
+            return self.put(d, "<f4", "VEC3", 34962, limits)
+        k = k if len(k) else np.array([0])
+        values = np.asarray(d[k], "<f4")
+        i, v = self.put(k, "<u4", "SCALAR"), self.put(values, "<f4", "VEC3")
+        i, v = self.j["accessors"][i]["bufferView"], self.j["accessors"][v]["bufferView"]
+        del self.j["accessors"][-2:]
+        a = dict(componentType=5126, count=len(d), type="VEC3", sparse=dict(count=len(k), indices=dict(bufferView=i, componentType=5125), values=dict(bufferView=v)))
+        if limits:
+            a["min"], a["max"] = np.minimum(values.min(0), 0).tolist(), np.maximum(values.max(0), 0).tolist()
+        self.j["accessors"].append(a)
+        return len(self.j["accessors"]) - 1
+
     def add_material(self, name, files, color=(1, 1, 1, 1), metallic=0.0, roughness=0.8):
         """files: relative paths (or the bytes) of the pictures {base, normal, orm, emissive}"""
         if name in self.materials:
@@ -358,7 +377,7 @@ class Writer:
             if material is not None:
                 p["material"] = material
             if shapes:
-                p["targets"] = [dict(POSITION=self.put((x[v] - V[v]) @ TO_GLTF.T, "<f4", "VEC3", 34962, True), NORMAL=self.put((y[v] - N[v]) @ TO_GLTF.T, "<f4", "VEC3", 34962)) for x, y in shapes.values()]
+                p["targets"] = [dict(POSITION=self.put_moves((x[v] - V[v]) @ TO_GLTF.T, True), NORMAL=self.put_moves((y[v] - N[v]) @ TO_GLTF.T)) for x, y in shapes.values()]
             prims.append(p)
         self.j["meshes"].append(dict(name=name, primitives=prims) | (dict(weights=[0.0] * len(shapes), extras=dict(targetNames=list(shapes))) if shapes else {}))
         n = dict(name=name, mesh=len(self.j["meshes"]) - 1)

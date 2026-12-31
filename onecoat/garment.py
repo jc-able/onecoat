@@ -8,6 +8,7 @@ import re
 
 import numpy as np
 from scipy.optimize import minimize
+from scipy.sparse.csgraph import connected_components, dijkstra
 
 from . import glb, simplify
 from .geo import *
@@ -36,11 +37,45 @@ class Garment:
     """V, F, UV, mat, materials as in the file; X = the welded points where they are now, Fw = triangles of the welded points"""
 
 
-def load(path, slot=None, turn=0):
+def views(m):
+    """Meshy sometimes draws a garment twice, from the front and from the back, and makes two garments side by side out of it.
+    Gives the number of the garment for every face, counted from the left in a front view, and how many there are"""
+    first, inv = weld(m.V, 1e-6 * np.ptp(m.V, axis=0).max())
+    F = inv[m.F]
+    n, lab = components(len(first), F)
+    lab = lab[F[:, 0]]
+    share = np.bincount(lab, np.linalg.norm(face_normals(m.V, m.F, unit=False), axis=1), n)
+    share, x = share / share.sum(), m.V[m.F][:, :, 0]
+    low, high = np.full(n, np.inf), np.full(n, -np.inf)
+    np.minimum.at(low, lab, x.min(1)), np.maximum.at(high, lab, x.max(1))
+    groups = []
+    for k in np.argsort(low):
+        if share[k] < 0.01:
+            continue
+        if groups and low[k] <= groups[-1][1]:
+            groups[-1][1], groups[-1][2] = max(groups[-1][1], high[k]), groups[-1][2] + share[k]
+        else:
+            groups.append([low[k], high[k], share[k]])
+    big = [g for g in groups if g[2] > 0.15]
+    borders = [(a[1] + b[0]) / 2 for a, b in zip(big, big[1:])]
+    return np.searchsorted(borders, (low + high) / 2)[lab], max(len(big), 1)
+
+
+def load(path, slot=None, turn=0, piece=None):
     m = glb.read(path)
     if m.skin is not None:
         raise glb.ModelError("this model has a skeleton, so it looks like a hero. Heroes belong into the folder heroes, and clothes are not rigged in Meshy")
     notes = []
+    number, count = views(m)
+    sizes = np.bincount(number, minlength=count).tolist()
+    if piece:                                                                                            # only one of several garments in the file
+        if not 1 <= piece <= count:
+            raise glb.ModelError(f"there is no piece {piece}: this file holds {count} separate garment(s) side by side")
+        m.F, m.mat = m.F[number == piece - 1], m.mat[number == piece - 1]
+        used = np.unique(m.F)
+        new = np.zeros(len(m.V), int)
+        new[used] = np.arange(len(used))
+        m.V, m.UV, m.JI, m.JW, m.F = m.V[used], m.UV[used], m.JI[used], m.JW[used], new[m.F]
     if len(m.F) > HEAVY:
         n = simplify.simplify(m, LIGHT)
         notes.append(f"the model had {n:,} triangles, it was made lighter: {len(m.F):,}")
@@ -59,15 +94,15 @@ def load(path, slot=None, turn=0):
     g.X, g.Fw = g.V[g.first], g.inv[g.F]
     ok = (g.Fw[:, 0] != g.Fw[:, 1]) & (g.Fw[:, 1] != g.Fw[:, 2]) & (g.Fw[:, 0] != g.Fw[:, 2])
     g.F, g.Fw, g.mat = g.F[ok], g.Fw[ok], g.mat[ok]
-    g.notes = notes
+    g.notes, g.count, g.sizes = notes, count, sizes
     return g
 
 
 # ------------------------------------------------------------------ the mannequin takes the pose of the garment
 
-def pose_matrices(arm=0.0, elbow=0.0, leg=0.0, forward=0.0, follow=None):
+def pose_matrices(arm=0.0, elbow=0.0, leg=0.0, forward=0.0, follow=None, stand=None):
     """degrees: arm = lifted sideways, elbow = forearm lifted further, leg = legs apart, forward = arms to the front.
-    follow = for the left and the right arm: how upper arm and forearm turn on top of that, to lie in the middle of a sleeve (axis times degrees, three numbers each)"""
+    follow = for the left and the right arm: how upper arm and forearm turn on top of that, to lie in the middle of a sleeve (axis times degrees, three numbers each). stand = the same for thigh and shin"""
     man, E = mannequin(), np.eye(3)
     A = {b: np.c_[E, np.zeros(3)] for b in BONES}
     for i, (s, k) in enumerate((("Left", -1), ("Right", 1))):
@@ -83,7 +118,14 @@ def pose_matrices(arm=0.0, elbow=0.0, leg=0.0, forward=0.0, follow=None):
                 a, fore = join(more, a) if b == "Arm" else a, join(more, fore)
         A[s + "Shoulder"], A[s + "Arm"] = half, a
         A[s + "ForeArm"] = A[s + "Hand"] = fore
-        A[s + "UpLeg"] = A[s + "Leg"] = A[s + "Foot"] = A[s + "ToeBase"] = turn(axis_angle((0, 1, 0), k * leg), man.J[s + "UpLeg"])
+        thigh = turn(axis_angle((0, 1, 0), k * leg), man.J[s + "UpLeg"])
+        shin = thigh
+        for v, b in ((stand[i][:3], "UpLeg"), (stand[i][3:], "Leg")) if stand else ():
+            if np.linalg.norm(v) > 0:
+                more = turn(axis_angle(v, np.linalg.norm(v)), thigh[:, :3] @ man.J[s + b] + thigh[:, 3])
+                thigh, shin = join(more, thigh) if b == "UpLeg" else thigh, join(more, shin)
+        A[s + "UpLeg"] = thigh
+        A[s + "Leg"] = A[s + "Foot"] = A[s + "ToeBase"] = shin
     return np.stack([A[b] for b in BONES])
 
 
@@ -182,14 +224,41 @@ def sideways(g):
     return g.slot in ("Upper", "Lower") and wide < (0.92 if g.slot == "Upper" else 0.8) * deep
 
 
-def ready(path, name, slot=None, turn=None):
-    """reads a garment and puts it on the mannequin. turn=None: a model that looks to the side is turned to the front"""
+def ready(path, name, slot=None, turn=None, piece=None, keep_feet=False, swap=False):
+    """reads a garment and puts it on the mannequin. turn=None: a model that looks to the side is turned to the front.
+    piece=None: of several garments side by side, the one that fits and has the most detail is taken"""
+    g = put_on(path, name, slot, turn, piece, swap)
+    if piece is None and g.count > 1 and g.slot in ("Upper", "Lower"):                                   # two trouser legs without a belt are one garment: there the whole fits better than a part
+        count, whole, each = g.count, g.fit["misfit"], {}
+        for k in map(int, np.argsort(-np.array(g.sizes))):                                                         # the one with the most detail first
+            each[k] = put_on(path, name, slot, turn, k + 1, swap)
+            if each[k].fit["misfit"] < min(0.75 * whole, 5.0):
+                break
+        best = min(x.fit["misfit"] for x in each.values())
+        if best < 0.75 * whole:
+            k = max((k for k in each if each[k].fit["misfit"] < 1.3 * best), key=lambda k: len(each[k].F))
+            other = max((i for i in range(count) if i != k), key=lambda i: g.sizes[i])
+            g = each[k]
+            g.fit["piece"] = k + 1
+            g.fit.setdefault("asks", []).append((f"The model holds {count} garments side by side, because Meshy drew it from several sides. A new model with only one in it would have more detail. "
+                                                 f"The hero wears number {k + 1} from the left: is it the right one?", f"onecoat adjust {{project}} {{name}} --piece {other + 1} --build"))
+    if g.slot == "Lower" and not keep_feet and take_off_feet(g):
+        g.notes.append("the trousers came with feet or shoes in them. They were taken off, so that every pair of shoes goes with these trousers. To keep them: {adjust} --keep-feet --build")
+    if g.fit.get("misfit", 0) > ODD.get("Skirt" if getattr(g, "skirt", False) else g.slot, np.inf):
+        g.fit.setdefault("asks", []).append(("This model does not sit like one empty garment. It has to be a single one, upright, with nobody in it. Does it look right in the picture?", "onecoat look {project} --model {name} -o download.png"))
+    return g
+
+
+ODD = dict(Upper=6.5, Lower=6.5, Skirt=11.0, Feet=10.0)                 # a garment that fits the mannequin this badly (in centimetres) is probably not what its name says
+
+
+def put_on(path, name, slot, turn, piece, swap):
     def one(turn):
-        g = load(path, slot, turn)
-        g.name = name
+        g = load(path, slot, turn, piece)
+        g.name, g.swap = name, swap
         return place(g)
-    g = load(path, slot, turn or 0)
-    g.name = name
+    g = load(path, slot, turn or 0, piece)
+    g.name, g.swap = name, swap
     if turn is not None or not sideways(g):
         place(g)
     else:
@@ -306,9 +375,12 @@ def place_upper(g):
         for line, wide in lines:
             d, k = cKDTree(line).query(g.X, workers=-1)
             loose &= d > 1.5 * wide[k] + 0.01
+    arms = which_sleeve(g.X, g.Fw, lines) if lines else None
+    if loose is not None and arms is not None:
+        loose &= arms == 0
     pose |= turn
     g.fit = dict(size=np.round(s, 3).tolist(), move=np.round(t, 3).tolist(), misfit=round(float(r.fun), 2), **{k: np.round(v, 1).tolist() for k, v in pose.items()})
-    unpose(g, ("torso", "armL", "armR", "legL", "legR"), pose, loose=loose)
+    unpose(g, ("torso", "armL", "armR", "legL", "legR"), pose, loose=loose, arms=arms)
     return g
 
 
@@ -393,6 +465,43 @@ def into_sleeves(g, pose, off=0.012):
     return dict(follow=np.round(follow, 1).tolist()) if follow.any() else {}, lines
 
 
+def into_legs(g, pose, off=0.015):
+    """the same for trousers: each leg follows the middle of its trouser leg down to the ankle"""
+    man, rays, stand = mannequin(), Rays(g.X, g.Fw), np.zeros((2, 6))
+    unit = lambda v: v / np.linalg.norm(v)
+
+    def toward(a, b):
+        axis = np.cross(unit(a), unit(b))
+        return unit(axis) * np.degrees(np.arccos(np.clip(unit(a) @ unit(b), -1, 1))) if np.linalg.norm(axis) > 1e-6 else np.zeros(3)
+
+    for i, side in enumerate(("Left", "Right")):
+        def joints():
+            A = pose_matrices(**pose, stand=stand.tolist())
+            return [A[BONES.index(side + b)][:, :3] @ man.J[side + b] + A[BONES.index(side + b)][:, 3] for b in ("UpLeg", "Leg", "Foot")]
+
+        a, b, c = joints()
+        for u in (0.35, 0.5, 0.65, 0.8):
+            line, _ = middle_line(rays, a + u * (b - a), unit(b - a), reach=0.16)
+            if len(line) > 5:
+                break
+        else:
+            continue
+        far, long = np.linalg.norm(line - a, axis=1), np.linalg.norm(b - a)
+        if far.max() < long * 0.95:                                                                           # shorts
+            continue
+        at = line[np.abs(far - long).argmin()]
+        if off < np.linalg.norm(at - b) < 0.12:
+            stand[i, :3] = toward(b - a, at - a)
+            a, b, c = joints()
+        far, long = np.linalg.norm(line - b, axis=1) * np.sign((line - b) @ unit(c - b)), np.linalg.norm(c - b)
+        if far.max() > long * 0.5:
+            at = line[np.abs(far - min(long * 0.9, far.max())).argmin()]
+            turn = toward(c - b, at - b)
+            if np.linalg.norm(np.cross(at - b, unit(c - b))) > off and np.linalg.norm(turn) < 35:
+                stand[i, 3:] = turn
+    return dict(stand=np.round(stand, 1).tolist()) if stand.any() else {}
+
+
 def waist(q, s, t, bins=12):
     """how wide the upper edge of trousers or a skirt is, compared with the body there (1 = it lies on the skin all around)"""
     y, S = q * s + t, skin_samples()[0].p
@@ -432,21 +541,73 @@ def place_lower(g):
     edge = edge[edge[:, 2] > edge[:, 2].max() - 0.25 * np.ptp(edge[:, 2])]
     s, t, pose = free(r.x)
     g.skirt = skirt = one_ring(g.Fw, g.X * s + t)
-    if waist(edge, s, t) < 0.9 or skirt and pose["leg"] > 5:                                                  # a wide skirt fits better the smaller it is and the wider the legs stand, until nobody gets into it
+    long = not skirt and q[:, 2].min() * s[2] + t[2] < 0.12                                                   # trousers that reach the ankles have the right size, even with a very slim waist
+    if waist(edge, s, t) < 0.9 and not long or skirt and pose["leg"] > 5:                                     # a wide skirt fits better the smaller it is and the wider the legs stand, until nobody gets into it
         most = 4 if skirt else 40
         free = lambda x: (np.exp(x[0]) * np.exp([x[4], x[5], 0.0]), np.array([0, x[1], x[2]]), dict(leg=np.clip(x[3], -8, most)))
         starts = [x for x in starts if x[3] <= most]
         r = search(q, qn, body, starts, free, lambda x, s, t: prior(x, s, t) + 40 * max(0, 1.0 - waist(edge, s, t)) + 8 * max(0, waist(edge, s, t) - 1.2))
     s, t, pose = free(r.x)
-    g.fit = dict(size=np.round(s, 3).tolist(), move=np.round(t, 3).tolist(), misfit=round(float(r.fun), 2), waist=round(waist(edge, s, t), 2), **{k: round(float(v), 1) for k, v in pose.items()})
     g.X = g.X * s + t
-    unpose(g, ("torso", "legL", "legR"), pose)
+    pose, better = {k: float(v) for k, v in pose.items()}, 0.0
+    if not skirt:
+        more, tree, parts = into_legs(g, pose), cKDTree(q), ("torso", "legL", "legR", "footL", "footR")
+        if more:
+            cover = lambda B: np.where((B.rest[:, 2] > 0.2) & (B.rest[:, 2] < 1.02))[0][::3]
+            old, new = (misfit(q, qn, tree, B, cover(B), s, t) for B in (Body(parts, **pose), Body(parts, **pose, **more)))
+            if new < old:
+                pose, better = pose | more, old - new
+    g.fit = dict(size=np.round(s, 3).tolist(), move=np.round(t, 3).tolist(), misfit=round(float(r.fun - better), 2), waist=round(waist(edge, s, t), 2), **{k: np.round(v, 1).tolist() for k, v in pose.items()})
+    unpose(g, ("torso", "legL", "legR"), pose, legs=None if skirt else which_leg(g.X, g.Fw))
     return g
 
 
-def unpose(g, parts, pose, matrices=None, pick=None, loose=None):
+def along_cloth(X, F, starts, keep=None):
+    """how far every point is from each of these groups of points, counted along the cloth; and the number of the piece of cloth it belongs to"""
+    n = len(X)
+    e = np.unique(np.sort(np.concatenate([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]), axis=1), axis=0)
+    e = e if keep is None else e[keep[e].all(1)]
+    A = sp.coo_matrix((np.linalg.norm(X[e[:, 0]] - X[e[:, 1]], axis=1) + 1e-9, (e[:, 0], e[:, 1])), shape=(n, n)).tocsr()
+    return [dijkstra(A, directed=False, indices=np.where(s)[0], min_only=True) if s.any() else np.full(n, np.inf) for s in starts], connected_components(A, directed=False)[1]
+
+
+def which_sleeve(X, F, lines):
+    """1 = hangs on the left sleeve below the elbow, -1 = on the right one, 0 = the rest. Counted along the cloth, because pockets and hips often touch a sleeve that hangs down"""
+    out = np.zeros(len(X), int)
+    for line, wide in lines:
+        if len(line) < 4:
+            continue
+        side, way = np.sign(line[:, 0].mean()), (line[-1] - line[0]) / np.linalg.norm(line[-1] - line[0])
+        d, k = cKDTree(line).query(X, workers=-1)
+        below = (X - line[0]) @ way > 0
+        outer = below & (np.abs(d - wide[k]) < 0.35 * wide[k]) & ((X[:, 0] - line[k, 0]) * side > 0.3 * wide[k])
+        body = below & (X[:, 0] * side < line[k, 0] * side - 1.5 * wide[k] - 0.01)
+        (a, b), part = along_cloth(X, F, (outer, body), below)
+        near = below & (a < b)
+        for p in np.unique(part[below & ~np.isfinite(np.minimum(a, b))]):                                    # a strap or a button that is not joined to the cloth
+            q = below & (part == p)
+            near[q] = (d[q] < 1.4 * wide[k[q]] + 0.005).mean() > 0.6
+        out[near] = side
+    return out
+
+
+def which_leg(X, F, low=0.5, high=0.62):
+    """the leg every point below the crotch hangs on: 1 = left, -1 = right, 0 = unknown. Counted along the cloth from the thighs down, because wide cuffs often touch or cross in the middle"""
+    out, legs = np.zeros(len(X), int), X[:, 2] < high
+    far, part = along_cloth(X, F, [legs & (X[:, 2] > low) & (X[:, 0] * side > 0.01) for side in (1, -1)], legs)
+    near = np.minimum(*far)
+    out[legs & np.isfinite(near)] = np.where(far[0] < far[1], 1, -1)[legs & np.isfinite(near)]
+    lost = legs & ~np.isfinite(near)                                                                          # a cuff that is not joined to its trouser leg
+    for k in np.unique(part[lost]):
+        x = X[lost & (part == k), 0]
+        if len(x) > 2 and abs(np.mean(x)) > 0.25 * np.ptp(x):
+            out[lost & (part == k)] = np.sign(np.mean(x))
+    return out
+
+
+def unpose(g, parts, pose, matrices=None, pick=None, loose=None, legs=None, arms=None):
     """garment and mannequin go back to the rest pose together. Every point also remembers its anchor, the spot of the skin it belongs to.
-    loose = points that cannot belong to a forearm, because there is no sleeve"""
+    loose = points that cannot belong to a forearm, because there is no sleeve. legs, arms = the leg or the sleeve each point hangs on (see which_leg, which_sleeve)"""
     pick = np.ones(len(g.X), bool) if pick is None else pick
     B = Body(parts, matrices, **pose)
     N = vertex_normals(g.X, g.Fw)
@@ -455,6 +616,18 @@ def unpose(g, parts, pose, matrices=None, pick=None, loose=None):
         rest = np.where(~forearms(B))[0]
         d[loose[pick]], k = cKDTree(B.p[rest]).query(g.X[pick][loose[pick]], k=24)
         i[loose[pick]] = rest[k]
+    for side, other in ((1, "Right"), (-1, "Left")) if legs is not None else ():
+        mine = legs[pick] == side
+        if mine.any():
+            rest = np.where(B.W[:, [BONES.index(other + b) for b in ("UpLeg", "Leg", "Foot", "ToeBase")]].sum(1) < 0.5)[0]
+            d[mine], k = cKDTree(B.p[rest]).query(g.X[pick][mine], k=24)
+            i[mine] = rest[k]
+    for side, name in ((1, "Left"), (-1, "Right")) if arms is not None else ():
+        mine = arms[pick] == side
+        if mine.any():
+            rest = np.where(B.W[:, [BONES.index(name + b) for b in ("Arm", "ForeArm", "Hand")]].sum(1) > 0.5)[0]
+            d[mine], k = cKDTree(B.p[rest]).query(g.X[pick][mine], k=24)
+            i[mine] = rest[k]
     ok = np.einsum("ijk,ik->ij", B.n[i], N[pick]) > 0.1
     j = i[np.arange(len(i)), np.where(ok.any(1) & (d[:, 0] < 0.12), ok.argmax(1), 0)]
     if not hasattr(g, "W"):
@@ -538,6 +711,63 @@ def halves(g):
     return np.arange(2 * k) < k
 
 
+def take_off_feet(g):
+    """Meshy likes to put feet or shoes into trousers. Where a thin ankle comes out of a much wider hem, everything below the hem goes. True if something was taken off.
+    Trousers whose boots are part of the design have no such jump and stay as they are"""
+    from .fit import keep_faces, trim
+    p, drop, tops = Surface(g.X, g.Fw, 400000, seed=1).p, np.zeros(len(g.Fw), bool), []
+    heights = np.arange(0.01, 0.62, 0.005)
+    for side in (1, -1):
+        q = p[(p[:, 0] * side > 0) & (p[:, 2] < 0.65)]
+        q = q[np.argsort(q[:, 2])]
+        box = np.full((len(heights), 4), np.nan)                                                              # middle and size of the leg at every height
+        for i, z in enumerate(heights):
+            a = q[slice(*np.searchsorted(q[:, 2], [z - 0.004, z + 0.004])), :2]
+            if len(a) > 30:
+                low, high = np.percentile(a, [1.5, 98.5], axis=0)
+                box[i] = *(low + high) / 2, *(high - low)
+        area = box[:, 2] * box[:, 3]
+        if np.isnan(area[:60]).any():                                                                         # nothing between floor and knee
+            continue
+        near = np.where((heights > 0.045) & (heights < 0.25))[0]
+        ankle = near[area[near].argmin()]
+        jump = [i for i in range(ankle, len(heights) - 6) if area[i + 3] > 1.6 * area[i] and area[i + 6] > 1.4 * area[i]]
+        if not jump or np.nanmax(box[:7, 3]) < 1.5 * box[ankle, 3]:                                           # no hem above the ankle, or no foot below it
+            continue
+        i = jump[0]
+
+        def sector(p):
+            p = p - box[i, :2]
+            return np.linalg.norm(p, axis=1), (np.degrees(np.arctan2(p[:, 1], p[:, 0])) // 15 % 24).astype(int)
+
+        def radius(low, high, share):                                                                         # of the leg between two heights, in 24 directions
+            r, a = sector(q[slice(*np.searchsorted(q[:, 2], [low, high])), :2])
+            out = np.array([np.percentile(r[a == k], share) if (a == k).sum() > 5 else np.nan for k in range(24)])
+            ok = np.where(~np.isnan(out))[0]
+            return np.interp(np.arange(24), ok, out[ok], period=24)
+        between = (radius(heights[i] - 0.01, heights[i] + 0.002, 25) + radius(heights[i + 5] - 0.006, heights[i + 5] + 0.006, 80)) / 2
+        r, a = sector(q[:, :2])
+        rim = np.full(24, heights[i])
+        for k in range(24):                                                                                   # how far down the cuff hangs in this direction
+            z = q[(a == k) & (r > between[k]) & (q[:, 2] > heights[i] - 0.05) & (q[:, 2] < heights[i + 5]), 2][::-1]
+            if len(z) > 3:
+                gap = np.where(-np.diff(z) > 0.006)[0]
+                rim[k] = z[gap[0]] if len(gap) else z[-1]
+        rim = np.minimum(rim, np.minimum(np.roll(rim, 1), np.roll(rim, -1)))
+        r, a = sector(g.X[:, :2])
+        z = g.X[:, 2]
+        foot = (g.X[:, 0] * side > 0) & ((z < rim[a] - 0.006) | (z < heights[i] + 0.04) & (r < between[a]))
+        drop |= foot[g.Fw].any(1)
+        tops.append((side, heights[i] + 0.06))
+    if not drop.any():
+        return False
+    g.X, keep = trim(g.X, g.Fw, ~drop)
+    keep_faces(g, keep)
+    rim = np.unique(border_edges(g.Fw))                                                                       # these openings stay open
+    g.rim = rim[np.any([(g.X[rim, 0] * side > 0) & (g.X[rim, 2] < top) for side, top in tops], axis=0)]
+    return True
+
+
 def drop_faces(g, keep):
     g.F, g.Fw, g.mat = g.F[keep], g.Fw[keep], g.mat[keep]
 
@@ -550,6 +780,9 @@ def settle(cost, x, step, times, args=()):
 def place_feet(g):
     man = mannequin()
     left = halves(g)
+    if getattr(g, "swap", False):                                                                           # the two change places
+        g.X = g.X + np.where(left, -1, 1)[:, None] * [np.ptp(g.X[:, 0]), 0, 0]
+        left = ~left
     E = np.c_[np.eye(3), np.zeros(3)]
     A = np.stack([E] * len(BONES))
     for s in ("Left", "Right"):                                                                             # the shaft of a raw boot stands upright, so the shin does too
@@ -614,11 +847,117 @@ def place_feet(g):
     unpose(g, ("footR", "legR"), {}, A, ~left)
 
 
+def rings(X, F, h, at):
+    """the plane h = at cuts the surface in closed lines: for each its length, the middles of its pieces and their lengths"""
+    up = h[F] > at
+    f = F[up.any(1) & ~up.all(1)]
+    if not len(f):
+        return []
+    e = np.stack([f, np.roll(f, -1, 1)], 2)                                                                  # three edges per triangle, two of them go through the plane
+    goes = (h[e[..., 0]] > at) != (h[e[..., 1]] > at)
+    a, b = e[..., 0][goes], e[..., 1][goes]
+    p = X[a] + (X[b] - X[a]) * ((at - h[a]) / (h[b] - h[a]))[:, None]
+    long, mid = np.linalg.norm(p[::2] - p[1::2], axis=1), (p[::2] + p[1::2]) / 2
+    edge = np.unique(np.minimum(a, b) * len(X) + np.maximum(a, b), return_inverse=True)[1].ravel()
+    face = np.repeat(np.arange(len(f)), 2)
+    lab = connected_components(sp.coo_matrix((np.ones(len(face)), (face, len(f) + edge)), shape=(len(f) + edge.max() + 1,) * 2), directed=False)[1][:len(f)]
+    return [(long[lab == i].sum(), mid[lab == i], long[lab == i]) for i in np.unique(lab)]
+
+
+def finger_end(X, F, u):
+    """1 if the fingers are at the end u points to, -1 if they are at the other end, 0 if it cannot be seen. A cuff ends bluntly, fingers run out into tips, and a cut across the fingers gives several rings"""
+    h = X @ u
+    low, length = h[F].min(), np.ptp(h[F])
+    p = Surface(X, F, 60000, seed=5).p
+    k, flat = p @ u, p @ np.linalg.svd(np.eye(3) - np.outer(u, u))[0][:, :2]
+
+    def thick(part):
+        q = flat[np.abs(k - low - part * length) < 0.012 * length]
+        if len(q) < 10:
+            return 1e-3
+        q = (q - q.mean(0)) @ np.linalg.svd(q - q.mean(0), full_matrices=False)[2].T
+        return max(np.prod(np.ptp(np.percentile(q, [2, 98], axis=0), axis=0)) / length ** 2, 1e-3)
+    count = lambda part: sum(r[0] > 0.1 * length for r in rings(X, F, h, low + part * length))
+    parts = np.arange(0.04, 0.4, 0.03)
+    blunt = np.log((thick(0.02) + thick(0.04)) / (thick(0.98) + thick(0.96)))
+    sure = blunt + 0.2 * np.clip(max(map(count, 1 - parts)) - max(map(count, parts)), -3, 3)
+    return 0 if abs(sure) < 0.35 else int(np.sign(sure))
+
+
+def thumb(X, F, u):
+    """u points to the fingertips. Direction from the palm to the thumb, and whether this is a left (+) or a right (-) hand: the thumb stands beside the palm and a little in front of it. (None, 0) if no thumb can be seen"""
+    h = X @ u
+    low, length, run, best = h[F].min(), np.ptp(h[F]), [], []
+    for part in np.arange(0.2, 0.7, 0.02):                                                                    # the plane moves from the fingertips to the wrist
+        r = sorted((r for r in rings(X, F, h, low + (1 - part) * length) if r[0] > 0.12 * length), key=lambda r: -r[0])
+        if len(r) != 2 or not 1.5 < r[0][0] / r[1][0] < 8:
+            run = []
+            continue
+        palm, tip = (np.average(p, axis=0, weights=w) for _, p, w in r)
+        q = r[0][1] - palm
+        q = q - np.outer(q @ u, u)
+        wide, thin = np.linalg.svd(q * np.sqrt(r[0][2])[:, None], full_matrices=False)[2][:2]
+        T = tip - palm - ((tip - palm) @ u) * u
+        front = T @ thin / np.ptp(q @ thin)
+        T = T / np.linalg.norm(T)
+        if abs(T @ wide) < 0.5:
+            run = []
+            continue
+        if run and run[-1][0] @ T < 0.85:
+            run = []
+        run.append((T, np.cross(u, T) @ thin * front))
+        if len(run) > len(best):
+            best = run[:]
+    if not best:
+        return None, 0.0
+    T = sum(t for t, _ in best)
+    return T / np.linalg.norm(T), float(np.mean([s for _, s in best]) * min(1, len(best) / 3))
+
+
 def place_hands(g):
-    man = mannequin()
-    left = halves(g)
-    out = {}
-    X = g.X.copy()
+    """The fingers of a raw pair of gloves point down or up. A pair that points up can show its palms or its backs: the thumbs tell which one belongs to the left hand"""
+    left, raw, flip = halves(g), g.X, np.diag([1.0, -1.0, -1.0])
+    ends, hand, T = 0, 0.0, []
+    for pick, k in ((left, 1), (~left, -1)):
+        F = g.Fw[pick[g.Fw].all(1)]
+        p = Surface(raw, F, 9000, seed=5).p
+        u = np.linalg.svd(p - p.mean(0), full_matrices=False)[2][0]
+        u = u if u[2] < 0 else -u
+        end = finger_end(raw, F, u)
+        t, side = thumb(raw, F, u * (end or 1))
+        ends, hand = ends + end, hand + k * side
+        T.append(t)
+    T = [a if a is not None else None if b is None else b * [-1, 1, 1] for a, b in (T, T[::-1])]              # a pair is alike
+    tries = []                                                                                                # (gloves, which one is the left one, thumbs, handicap)
+    if ends >= 0:
+        tries.append((raw, left, None, 1.0))
+    if ends <= 0:
+        up = raw @ flip, [t if t is None else t @ flip for t in T]
+        if hand > -0.25:
+            tries.append((up[0], left, up[1], 0.95 if ends else 0.8))
+        if hand < 0.25:
+            tries.append((up[0], ~left, up[1][::-1], 1.0 if ends else 0.76))
+
+    def put(X, who, T, much):
+        g.X = X
+        return put_gloves(g, who, T) | dict(raw=X, left=who, T=T, much=much)
+    best = min((put(*t) for t in tries), key=lambda t: t["cost"] / t["much"])
+    if getattr(g, "swap", False):
+        T = best["T"]
+        best = put(best["raw"], ~best["left"], T[::-1] if T else [None, None], 1.0)
+    g.X, g.fit = best["X"], getattr(g, "fit", {}) | best["fit"]
+    if best["raw"] is not raw:
+        g.fit["fingers"] = "up"
+        if abs(hand) < 0.5 and not getattr(g, "swap", False):
+            g.fit.setdefault("asks", []).append(("The gloves point upwards in the model, so the program turned them over. Look at the picture: are the thumbs where they belong, and are the palms inside?", "onecoat adjust {project} {name} --swap --build"))
+    E = np.stack([np.c_[np.eye(3), np.zeros(3)]] * len(BONES))
+    unpose(g, ("handL", "armL"), {}, E, best["left"])
+    unpose(g, ("handR", "armR"), {}, E, ~best["left"])
+
+
+def put_gloves(g, left, thumbs=None):
+    """lays both gloves on the hands. thumbs: where the thumb of the left and of the right glove is, for gloves that may be turned in any direction around the fingers"""
+    man, X, fit, out = mannequin(), g.X.copy(), {}, {}
     for pick, side, k in ((left, "Left", 1), (~left, "Right", -1)):
         q, qn = samples(g, 1600, pick[g.Fw].all(1))
         B = Body(("hand" + side[0], "arm" + side[0]))
@@ -628,17 +967,24 @@ def place_hands(g):
         hand = B.p[(B.p - wrist) @ ax > 0.0]
         c = q.mean(0)
         u = np.linalg.svd(q - c, full_matrices=False)[2][0]
-        u = u if u[2] < 0 else -u                                                                             # fingers of a raw glove point down
+        u = u if u[2] < 0 else -u                                                                             # here the fingers point down
         length = np.ptp((q - c) @ u)
         T = cKDTree(q)
-        end = (hand - wrist) @ ax
+        turns = [0.0]                                                                                         # around the fingers, before the fine adjustment
+        if thumbs is not None:
+            goal, now = thumb_of_mannequin(side), thumbs[0 if k == 1 else 1]
+            if goal is None or now is None:
+                turns = range(-180, 180, 30)
+            else:
+                now = rot_between(u, ax) @ now
+                turns = [np.degrees(np.arctan2(ax @ np.cross(now, goal), now @ goal - (now @ ax) * (goal @ ax)))]
 
-        def free(x):
-            R = Rotation_xyz(x[4:7]) @ rot_between(u, ax)
+        def free(x, turn):
+            R = Rotation_xyz(x[4:7]) @ axis_angle(ax, turn) @ rot_between(u, ax)
             return np.exp(x[0]), R, wrist + x[1:4]
 
-        def cost(x):
-            s, R, t = free(x)
+        def cost(x, turn):
+            s, R, t = free(x, turn)
             y = ((q - c) * s) @ R.T + t
             d, j = B.tree.query(y)
             d = d * np.where(np.einsum("ij,ij->i", y - B.p[j], B.n[j]) < 0, -1, 1)
@@ -646,22 +992,34 @@ def place_hands(g):
             b = np.minimum(T.query((hand[::2] - t) @ R / s + c)[0] * s, 0.06).mean()
             return 100 * (a + 0.7 * b) + 0.0006 * (x[4:7] ** 2).sum()
 
-        if k == 1:
-            starts = [np.r_[np.log(l / length), ax * m, 0, 0, z] for l in (0.22, 0.28, 0.34, 0.42) for m in (0.06, 0.0, -0.06) for z in (-60, -25, 0, 25, 60)]
+        if k == 1 or thumbs is not None:
+            starts = [(np.r_[np.log(l / length), ax * m, 0, 0, z], turn) for l in (0.22, 0.28, 0.34, 0.42) for m in (0.06, 0.0, -0.06) for z in ((-60, -25, 0, 25, 60) if len(turns) == 1 else (0,)) for turn in turns]
         else:                                                                                               # the right glove starts as the mirror image of the left one
             x = out["Left"]
-            starts = [np.r_[x[0], x[1:4] * [-1, 1, 1], x[4], -x[5], -x[6]]]
+            starts = [(np.r_[x[0], x[1:4] * [-1, 1, 1], x[4], -x[5], -x[6]], 0.0)]
         best = None
-        for x in sorted(starts, key=cost)[:4]:
-            r = minimize(cost, x, method="Nelder-Mead", options=dict(initial_simplex=np.vstack([x] + [x + np.eye(7)[i] * [.08, .015, .015, .015, 12, 12, 12][i] for i in range(7)]), maxfev=320, xatol=1e-3, fatol=2e-3))
-            best = r if best is None or r.fun < best.fun else best
-        s, R, t = free(best.x)
-        out[side] = best.x
+        for x, turn in sorted(starts, key=lambda s: cost(*s))[:4 if len(turns) == 1 else 6]:
+            r = minimize(cost, x, args=(turn,), method="Nelder-Mead", options=dict(initial_simplex=np.vstack([x] + [x + np.eye(7)[i] * [.08, .015, .015, .015, 12, 12, 12][i] for i in range(7)]), maxfev=320, xatol=1e-3, fatol=2e-3))
+            best = (r, turn) if best is None or r.fun < best[0].fun else best
+        s, R, t = free(best[0].x, best[1])
+        out[side] = best[0].x
         X[pick] = ((g.X[pick] - c) * s) @ R.T + t
-        g.fit = getattr(g, "fit", {}) | {side: dict(size=round(float(s), 3), misfit=round(float(best.fun), 2))}
-    g.X = X
-    unpose(g, ("handL", "armL"), {}, np.stack([np.c_[np.eye(3), np.zeros(3)]] * len(BONES)), left)
-    unpose(g, ("handR", "armR"), {}, np.stack([np.c_[np.eye(3), np.zeros(3)]] * len(BONES)), ~left)
+        fit[side] = dict(size=round(float(s), 3), misfit=round(float(best[0].fun), 2))
+    return dict(X=X, fit=fit, cost=fit["Left"]["misfit"] + fit["Right"]["misfit"])
+
+
+def thumb_of_mannequin(side):
+    """direction from the palm to the thumb of the mannequin"""
+    if side not in _thumbs:
+        man = mannequin()
+        ax = man.J[side + "Hand"] - man.J[side + "ForeArm"]
+        ax = ax / np.linalg.norm(ax)
+        F = man.F[np.isin(man.part[man.F].max(1), [PARTS.index("hand" + side[0]), PARTS.index("arm" + side[0])])]
+        _thumbs[side] = thumb(man.V, F[(man.V[F].mean(1) - man.J[side + "Hand"]) @ ax > -0.05], ax)[0]
+    return _thumbs[side]
+
+
+_thumbs = {}
 
 
 def Rotation_xyz(a):

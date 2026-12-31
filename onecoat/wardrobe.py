@@ -1,11 +1,13 @@
 """The whole way: folder with heroes and clothes in, Godot wardrobe out."""
 import hashlib
 import json
+import multiprocessing
 import os
 import pickle
 import re
 import shutil
 import sys
+import threading
 import time
 import traceback
 from concurrent.futures import ProcessPoolExecutor, as_completed
@@ -98,10 +100,14 @@ def make_hero(project, name, path, opts):
 
 
 def make_garment(project, name, path, opts):
-    def make():
-        return garment.ready(path, name, opts.get("slot"), opts.get("turn"))
-    g, old = cached(project, "garment", name, fingerprint(path, opts.get("slot"), opts.get("turn"), code=("geo.py", "glb.py", "simplify.py", "hero.py", "garment.py")), make)
-    return fit.shape(g, opts), old
+    """placing a garment on the mannequin takes long and does not depend on size and position, so both steps are remembered on their own"""
+    def place():
+        return garment.ready(path, name, *raw)
+    def shape():
+        return fit.shape(cached(project, "placed", name, fingerprint(path, *raw, code=code), place)[0], wish)
+    code = ("geo.py", "glb.py", "simplify.py", "hero.py", "garment.py")
+    raw, wish = [opts.get(k) for k in ("slot", "turn", "piece", "keep_feet", "swap")], {k: v for k, v in opts.items() if k != "looser"}
+    return cached(project, "garment", name, fingerprint(path, wish, code=code + ("fit.py",)), shape)
 
 
 def step_hero(project, name, path, opts):
@@ -125,13 +131,13 @@ def dress(stage, g, looser=0.0):
     h = stage.h
     if g.slot in garment.BETA:
         f, nothing = fit.carry(g, h), np.zeros(len(h.F), bool)
-        f.check = dict(pierced=0.0, holes=0.0, rounds=[(0.0, 0.0)], worst=(0, 0, 0))
+        f.check, f.off = dict(pierced=0.0, holes=0.0, rounds=[(0.0, 0.0)], worst=(0, 0, 0)), np.zeros(len(g.F), bool)
         stage.locked = nothing
         return f, nothing
     f = fit.carry(g, h, looser)
     hide = stage.hidden_skin(g, f)
     hide, f, r, log = check.repair_alone(stage, g, f, hide, lambda extra: fit.carry(g, h, looser + extra))
-    f.check = dict(pierced=round(float(r["pierced"]), 3), holes=round(float(r["holes"]), 3), rounds=log, worst=r["worst"])
+    f.check, f.off = dict(pierced=round(float(r["pierced"]), 3), holes=round(float(r["holes"]), 3), rounds=log, worst=r["worst"]), check.through(stage, g, f)
     return f, hide
 
 
@@ -146,7 +152,7 @@ def step_outfit(project, out, report, name, path, opts, clothes, wishes):
         F[n], skin[n] = dress(stage, g, wishes.get(n, {}).get("looser", 0) / 1000 + motion.room(n, G, order) * h.size)
         locked[n] = stage.locked
     for a, b in order:
-        if G[a].slot in ("Upper", "Lower") and G[b].slot in ("Feet", "Hands"):
+        if G[a].slot in ("Upper", "Lower"):
             X = motion.tuck(h, G, F, a, b)
             if X is not None:
                 F[a].tuck = getattr(F[a], "tuck", {}) | {b: X}
@@ -166,7 +172,8 @@ def step_outfit(project, out, report, name, path, opts, clothes, wishes):
         f = F[n]
         group, hid = motion.groups({b: m for (a, b), m in below.items() if a == n}, len(g.F))
         shapes = {b: (X[g.inv], vertex_normals(X, g.Fw)[g.inv]) for b, X in getattr(f, "tuck", {}).items()}
-        write(folder / f"{n}.glb", h.S, n, f.X[g.inv], g.F, g.UV, vertex_normals(f.X, g.Fw)[g.inv], g.mat, g.materials, n, f.JI[g.inv], f.JW[g.inv], group, shapes=shapes)
+        k = ~f.off
+        write(folder / f"{n}.glb", h.S, n, f.X[g.inv], g.F[k], g.UV, vertex_normals(f.X, g.Fw)[g.inv], g.mat[k], g.materials, n, f.JI[g.inv], f.JW[g.inv], group[k], shapes=shapes)
         checks[n] = dict(pierced=f.check["pierced"], holes=f.check["holes"], before=f.check["rounds"][0], rating="beta" if g.slot in garment.BETA else check.rating(f.check["pierced"], f.check["holes"]))
         entry["items"][n] = dict(file=f"{name}/{n}.glb", hidden=hid, rating=checks[n]["rating"]) | (dict(tuck={b: i for i, b in enumerate(shapes)}) if shapes else {})
     pictures(report, stage, G, F, skin, below, pairs)
@@ -190,7 +197,7 @@ def show(stage, worn, moment, view, F, skin, below, G):
         g, f = G[n], motion.tucked(F[n], worn)
         if not hasattr(g, "tex"):
             g.tex = [draw.picture(m["base"], 1024) if m.get("base") else None for m in g.materials]
-        gone = np.zeros(len(g.F), bool)
+        gone = f.off.copy()
         for o in worn:
             if (n, o) in below:
                 gone |= below[n, o]
@@ -218,7 +225,12 @@ def strip(stage, n, F, skin, G, w=260, h=330):
     c = 45 * c if c < 8 else (20, 110, 200, 290)[c - 8]
     busy = min(1, len(stage.M) - 1)
     shots = [(0, 0, z, size), (0, 180, z, size), (busy, 35, 0.5, 1.12), (m, c, 0.5, 1.12)]
-    return [show(stage, [n], k, angle(d, H, y, q, w=w, h=h), F, skin, {}, G) for k, d, y, q in shots]
+    return [show(stage, [n], k, angle(d, H, y, q, w=w, h=h), F, skin, {}, G) for k, d, y, q in shots], ["front", "back", said(stage, busy), said(stage, m, "worst moment")]
+
+
+def said(stage, moment, more=""):
+    """what a picture shows: the name of the animation"""
+    return ": ".join(t for t in (more, stage.names[moment] or "at rest") if t)
 
 
 def pictures(report, stage, G, F, skin, below, pairs):
@@ -229,17 +241,20 @@ def pictures(report, stage, G, F, skin, below, pairs):
             _, m, c = x["worst"]
             z, size = LOOK["Feet" if "Feet" in (G[a].slot, G[b].slot) else "Lower"]
             z, size = z + 0.08, size + 0.12
-            draw.sheet([[show(stage, [a, b], k, angle(d, stage.h.height, y, q), F, skin, below, G) for k, d, y, q in ((0, 0, z, size), (0, 180, z, size), (min(1, len(stage.M) - 1), 35, 0.5, 1.12), (m, c, 0.5, 1.12))]], None, folder / f"{stage.h.name}__{a}__{b}.jpg")
+            busy = min(1, len(stage.M) - 1)
+            draw.sheet([[show(stage, [a, b], k, angle(d, stage.h.height, y, q), F, skin, below, G) for k, d, y, q in ((0, 0, z, size), (0, 180, z, size), (busy, 35, 0.5, 1.12), (m, c, 0.5, 1.12))]], None, folder / f"{stage.h.name}__{a}__{b}.jpg",
+                       names=["front", "back", said(stage, busy), said(stage, m, "worst moment")])
     for n in G:
-        draw.sheet([strip(stage, n, F, skin, G)], None, folder / f"{stage.h.name}__{n}.jpg")
+        row, names = strip(stage, n, F, skin, G)
+        draw.sheet([row], None, folder / f"{stage.h.name}__{n}.jpg", names=names)
     slots = {}
     for n, g in G.items():
         slots.setdefault(g.slot, []).append(n)
-    H, rows = stage.h.height, []
+    H, rows, one, two = stage.h.height, [], min(1, len(stage.M) - 1), min(4, len(stage.M) - 1)
     for k in range(min(4, max(len(v) for v in slots.values()))):
         worn = [v[k % len(v)] for v in slots.values()]
-        rows.append([show(stage, worn, m, angle(d, H), F, skin, below, G) for m, d in ((0, 0), (0, 180), (min(1, len(stage.M) - 1), 35), (min(4, len(stage.M) - 1), 250))])
-    draw.sheet(rows, [" + ".join(v[k % len(v)] for v in slots.values()) for k in range(len(rows))], folder / f"{stage.h.name}__outfits.jpg")
+        rows.append([show(stage, worn, m, angle(d, H), F, skin, below, G) for m, d in ((0, 0), (0, 180), (one, 35), (two, 250))])
+    draw.sheet(rows, [" + ".join(v[k % len(v)] for v in slots.values()) for k in range(len(rows))], folder / f"{stage.h.name}__outfits.jpg", names=["front", "back", said(stage, one), said(stage, two)])
 
 
 # ------------------------------------------------------------------ files
@@ -328,6 +343,14 @@ def workers(n):
     return max(1, min(n, (os.cpu_count() or 4) - 2, 8))
 
 
+def end_together():
+    """a helper process ends with the program, also when somebody stops the program hard. Otherwise it would go on computing for minutes"""
+    def wait():
+        multiprocessing.parent_process().join()
+        os._exit(1)
+    threading.Thread(target=wait, daemon=True).start()
+
+
 def build(project, out=None, log=print, only=None):
     t0 = time.time()
     p = Path(project).resolve()
@@ -342,7 +365,7 @@ def build(project, out=None, log=print, only=None):
         log(f"  {n}: NOT USED. {why}")
     for v in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "VECLIB_MAXIMUM_THREADS", "MKL_NUM_THREADS"):
         os.environ.setdefault(v, "1")
-    with ProcessPoolExecutor(workers(max(len(heroes) + len(clothes), 1))) as ex:
+    with ProcessPoolExecutor(workers(max(len(heroes) + len(clothes), 1)), initializer=end_together) as ex:
         jobs = {ex.submit(step_hero, p, n, f, ho.get(n, {})): ("heroes", n) for n, f in heroes.items()}
         jobs |= {ex.submit(step_garment, p, n, f, go.get(n, {})): ("clothes", n) for n, f in clothes.items()}
         for j in as_completed(jobs):
@@ -352,7 +375,7 @@ def build(project, out=None, log=print, only=None):
                 result[kind][n] = r
                 if kind == "clothes":
                     r["wish"] = go.get(n, {})
-                log(f"  {'hero' if kind == 'heroes' else 'garment'} {n}: ready" + ("" if r["cached"] else f" ({r['seconds']:.0f} s)") + "".join(f"\n    note: {t}" for t in r["notes"] if kind == "heroes"))
+                log(f"  {'hero' if kind == 'heroes' else 'garment'} {n}: ready" + ("" if r["cached"] else f" ({r['seconds']:.0f} s)") + "".join("\n    note: " + t.replace("{adjust}", f'onecoat adjust "{project}" {n}') for t in r["notes"] if kind == "heroes" or not r["cached"]))
             except BrokenProcessPool:
                 raise
             except Exception as e:

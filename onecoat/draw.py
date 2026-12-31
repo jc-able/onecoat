@@ -117,8 +117,8 @@ def font(size):
     return ImageFont.load_default(size)
 
 
-def sheet(rows, labels=None, path=None, gap=6, bg=(255, 255, 255)):
-    """rows of pictures as one picture; labels: one text per row"""
+def sheet(rows, labels=None, path=None, gap=6, bg=(255, 255, 255), names=None):
+    """rows of pictures as one picture; labels: one text per row, names: one text per column, written into every picture"""
     top = 26 if labels else 0
     w = max(sum(i.width + gap for i in r) for r in rows) + gap
     h = sum(max(i.height for i in r) + gap + top for r in rows) + gap
@@ -128,8 +128,10 @@ def sheet(rows, labels=None, path=None, gap=6, bg=(255, 255, 255)):
         if labels:
             d.text((gap + 2, y + 2), labels[k], fill=(20, 60, 66), font=f)
         x = gap
-        for i in r:
+        for c, i in enumerate(r):
             out.paste(i, (x, y + top))
+            if names:
+                d.text((x + 8, y + top + 6), names[c], fill=(74, 115, 119), font=font(14))
             x += i.width + gap
         y += max(i.height for i in r) + gap + top
     if path:

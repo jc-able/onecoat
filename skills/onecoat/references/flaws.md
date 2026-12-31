@@ -11,9 +11,9 @@ First question for every flaw: **is it in the downloaded model too?** See it fro
 | spots of skin on a shirt or coat, mostly at the shoulder, chest or seat | the cloth lies very close and moves less than the skin | `--looser 5`, up to `10` |
 | skin at the edge of gloves or boots | the hand or foot is bigger than the model | `--size 1.06`, then `--looser 4`. If the glove covers the whole hand, it already takes its place (`--replace` is only for gloves where the program did not see that) |
 | you look through openings of a boot or glove into nothing | the foot inside was left out, because the boot covers it | `--no-replace`. With an open design a few spots stay: closed boots work best |
-| trousers shine through the hem of a coat | both stand off equally far | coat `--looser 8`, or trousers `--looser -3` |
+| trousers shine through a coat | the program draws them in below the coat, but the coat is narrower than the leg | coat `--looser 8`, or trousers `--looser -3` |
 | trousers shine through boots, sleeves through gloves | the program tucks them in, but the boot is narrower than the leg | boots or gloves `--size 1.05` |
-| trousers with built-in shoes stick out of the boots | two shoes on one foot | generate the trousers again, "no shoes" |
+| shoes or feet at the lower end of trousers | Meshy adds them often. The program takes them off at the cuff and says so, but it did not see these | generate the trousers again, "both trouser legs end in open empty cuffs with nothing inside or below them" |
 | arm goes into a wide coat while walking | a stiff body part, the animation knows nothing about the coat | another animation with arms further out, or `--size 0.95` |
 | a skirt or a long coat is cut by the thigh while running | cloth follows the bones, it does not swing | a shorter garment, or live with it |
 
@@ -28,6 +28,8 @@ First question for every flaw: **is it in the downloaded model too?** See it fro
 | sleeves end at the wrist but were meant to be short of it (or longer) | `--keep-length` |
 | the neck, a sleeve or a leg is still closed | generate it again with "empty and hollow, open at the neck and the sleeves" |
 | something was cut open that should be closed (a mitten, a hood) | `--keep-closed` |
+| only half of the model is worn, "holds 2 garments side by side" in the report | Meshy drew the same garment twice. `--piece 2` takes the other one. A new model with a single garment has more detail |
+| thumbs on the outside, or left and right shoe changed places | `--swap` |
 | both shoes on one foot, or one huge shoe | the program read the pair as a single shoe. In the model, both must stand next to each other, toes to the front, without touching. Generate it again that way |
 | a boot or glove exists only for one side | the program mirrors it. With letters or a left-right design, generate a pair |
 
@@ -37,10 +39,11 @@ First question for every flaw: **is it in the downloaded model too?** See it fro
 |---|---|
 | "open spot(s) in the cloth were closed" in the report | Meshy left a hole, the program filled it with cloth copied from an intact spot of the same garment. Fine if you do not notice it. If you see a lump, dark shards or a plain patch, or if the gap belongs to the design: `--no-patch`. It counts for all holes of the garment, so look at all four sides afterwards |
 | plates, scales or thick cloth look crumpled, but not in the download | the program had to move them away from the skin, and stiff parts bend badly. `--size 1.05` gives them more room. If that does not help, it is a limit of the program, not of the model |
-| a hole or a ragged edge that the download does not have | the program cuts lids off at the neck, the waist, the sleeves and the legs, and took too much. `--keep-closed` |
+| a hole or a ragged edge at an opening, on **every** hero, that the download does not have | the program cuts lids off at the neck, the waist, the sleeves and the legs, and took too much. `--keep-closed` |
+| crumpled or ragged at one spot on **only one** hero | the body there is very different from the others, and the program had to push the cloth away from it. `--looser 3`. If that does not help, it is a limit of the program: say so, a new model does not change it |
 | one looks into the hollow body from below or from the side | `--looser -3`, else generate again |
 | ragged edges at the neck or the hem | they come from the model. "clean straight hem" in the prompt helps |
-| blurry or wrong colours | the texture of the model. In Meshy, texture it again without making a new shape |
+| blurry or wrong colours | the texture of the model. New colours cost 10 credits, the shape stays: [meshy.md](meshy.md), "Right shape, wrong colours" |
 
 ## Heroes
 
@@ -49,7 +52,9 @@ First question for every flaw: **is it in the downloaded model too?** See it fro
 | "no file with a skeleton" | the hero was not rigged, or was downloaded without skin. Rig it in Meshy, take the GLB |
 | clothes sit fine, but the hero's own shirt shows | the hero was generated with loose or thick clothes on. Generate in the plain, tight sports outfit |
 | fingers or arms are pulled along by the coat | arms too close to the body in the model. Generate with "arms clearly away from the body" |
-| the hero only stands and breathes | no idle animation in the folder, the program made a calm stand. The build says which animations are missing |
+| the hero only stands and breathes | no idle animation in the folder, the program made a calm stand. That is fine, or add one from Meshy (3 credits). The build says which animations are missing |
+| the hero stands with wide legs and bent knees | the idle animation is a fighter's stance (number 0). Take a calm one, or delete the idle folder and build again: then the program makes a calm stand |
+| bare skin or a pattern on the hero's own outfit | painted into the texture. New colours for 10 credits before the skeleton is made, see [meshy.md](meshy.md) |
 
 ## Adjust or generate again?
 

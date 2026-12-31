@@ -1,6 +1,6 @@
 {
   "name": "onecoat",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Any Meshy outfit on any Meshy hero, in Godot. Generates models with Meshy, fits every garment to every hero, checks for clipping and builds a dressing room.",
   "author": { "name": "OneCoat" },
   "license": "MIT",

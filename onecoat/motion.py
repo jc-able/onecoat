@@ -25,17 +25,19 @@ def pose(X, JI, JW, M):
 
 
 def moments(h, count=12):
-    """a few moments of the animations that differ as much as possible, the rest pose first"""
+    """a few moments of the animations that differ as much as possible, the rest pose first. Gives the movements and the animation each one comes from"""
     rest = h.S.G[None]
     if not h.clips:
-        return moves(h, rest)
-    F = np.concatenate([rest] + [G[:: max(1, len(G) // 40)] for G in h.clips.values()])
+        return moves(h, rest), [""]
+    parts = {n: G[:: max(1, len(G) // 40)] for n, G in h.clips.items()}
+    F = np.concatenate([rest, *parts.values()])
+    names = [""] + [n for n, G in parts.items() for _ in G]
     f = F[:, :, :3, :3].reshape(len(F), -1)
     pick, far = [0], np.linalg.norm(f - f[0], axis=1)
     while len(pick) < min(count, len(F)):
         pick.append(int(far.argmax()))
         far = np.minimum(far, np.linalg.norm(f - f[pick[-1]], axis=1))
-    return moves(h, F[pick])
+    return moves(h, F[pick]), [names[i] for i in pick]
 
 
 def open_sky(c, n, blockers, count=EYES):
@@ -64,7 +66,7 @@ class Stage:
 
     def __init__(self, h, count=12):
         self.h = h
-        self.M = moments(h, count)
+        self.M, self.names = moments(h, count)
         JI, JW = h.JI[h.first], h.JW[h.first]
         self.body = [pose(h.Vw, JI, JW, M) for M in self.M]
         self.rays = [Rays(B, h.Fgood) for B in self.body]
@@ -176,18 +178,19 @@ def room(name, garments, pairs):
 
 
 def tucked(f, others):
-    """the garment as it looks together with the others: trousers in boots and sleeves in gloves are drawn in"""
-    for n in others:
-        if n in getattr(f, "tuck", {}):
-            g = copy.copy(f)
-            g.X = f.tuck[n]
-            return g
-    return f
+    """the garment as it looks together with the others: trousers in boots or under a coat and sleeves in gloves are drawn in. Where two of them draw it in, the stronger one counts"""
+    X = [f.tuck[n] for n in others if n in getattr(f, "tuck", {})]
+    if not X:
+        return f
+    g = copy.copy(f)
+    g.X = np.stack(X)[np.linalg.norm(np.stack(X) - f.X, axis=2).argmax(0), np.arange(len(f.X))]
+    return g
 
 
 def tuck(h, garments, fits, low, top):
     """the points of the inner garment, drawn in so far that it goes into the outer one. None if there is nothing to do"""
     g, f, man, S = garments[low], fits[low], mannequin(), skin_samples()[0]
+    air = 0.012 if garments[top].slot in ("Upper", "Lower") else 0.005                                        # a coat swings over the trousers, a boot does not
     T = man.F[S.tri]
     P = np.einsum("ij,ijk->ik", S.bar, h.T[T])                                                               # the skin of this hero
     N = np.einsum("ij,ijk->ik", S.bar, vertex_normals(h.T, man.F)[T])
@@ -203,7 +206,7 @@ def tuck(h, garments, fits, low, top):
     k, t = k[np.isfinite(t)], t[np.isfinite(t)]
     if len(k) < 20:
         return None
-    room = np.maximum(t - 0.005 * h.size, 0.002)
+    room = np.maximum(t - air * h.size, 0.002)
     tree = cKDTree(P[k])
     room = np.minimum(room, room[tree.query(P[k], k=min(12, len(k)))[1]].min(1))
     limit = np.full(len(P), np.inf)

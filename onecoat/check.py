@@ -173,6 +173,25 @@ def repair_alone(stage, g, f, hide, refit, rounds=2):
     return *best[1:], log
 
 
+def through(stage, g, f, thick=0.012):
+    """inner cloth (lining, new cloth behind a gap, the back of a pocket) that comes through the outer cloth of the same garment in any of the moments. It is left out, unless it also fills a gap in the outer cloth"""
+    F, shown = g.Fw.astype(np.int64), getattr(g, "shown", np.ones(len(g.Fw))) > 0
+    bad, fills = np.zeros(len(F)), np.zeros(len(F))
+    if shown.all():
+        return ~shown
+    for X in stage.garment(f):
+        for cam in cameras(stage.h.height):
+            shape = cam.H, cam.W
+            z1, z2, i1, i2 = np.full(shape, 1e9), np.full(shape, 1e9), np.zeros(shape, np.int32), np.zeros(shape, np.int32)
+            _two(cam.project(X), F, 0, z1, i1, z2, i2)
+            k = i1 != 0
+            a, b = np.abs(i1[k]) - 1, np.abs(i2[k]) - 1
+            behind = (b >= 0) & shown[np.maximum(b, 0)] & ((z2 - z1)[k] < thick)                              # outer cloth right behind it: from outside that is a fault, a look into a sleeve is harmless
+            bad += np.bincount(a[behind & (i2[k] > 0)], minlength=len(F))
+            fills += np.bincount(a[~behind], minlength=len(F))
+    return ~shown & ((bad >= 2) & (fills <= 0.25 * bad) | (bad >= 1) & (g.shown < 0))
+
+
 def tidy(mask, F, area, most=0.006):
     """small islands of cloth (square metres) that are left over between left out triangles go as well"""
     P = face_pairs(F)
@@ -193,23 +212,27 @@ def repair_pair(stage, worn, fits, skin, locked, mask, rounds=2):
     base, cams = natural(stage, cams), cams[1:8:2] + cams[9:11]
     moments = [m for m in range(len(stage.M)) if m % 3 != 2]
     body = Layer(stage.body, h.Fw, h.part, ~(skin[0] | skin[1]), locked[0] | locked[1])
-    A, B = (Layer(stage.garment(f), g.Fw, part_of_garment(g), np.ones(len(g.Fw), bool)) for g, f in zip(worn, fits))
+    A, B = (Layer(stage.garment(f), g.Fw, part_of_garment(g), ~f.off, f.off) for g, f in zip(worn, fits))      # lining that was left out is no hole
     order, log, best = lambda a, b: a < b, [], None
     area = np.linalg.norm(face_normals(A.V[0], A.F, unit=False), axis=1) / 2
     for r in range(rounds + 1):
         mask = tidy(mask, worn[0].Fw, area)
-        A.on = ~mask
+        A.on = ~(mask | fits[0].off)
         q = film([body, A, B], cams, order, moments, base, first=1)                                           # skin and cloth were checked before
         x = float(q["pierced"] + q["holes"])
         log.append((round(float(q["pierced"]), 3), round(float(q["holes"]), 3)))
         if best is None or x < best[0]:
-            best = x, mask, log[-1], q["worst"]
+            best = x, mask, log[-1], q["worst"], q
         if r == rounds or x < 0.05 or r and x > 0.85 * sum(log[-2]):
             break
         good, bad, hole = q["good"][1], q["bad"][1], q["hole"][1]
         mask = (mask | (bad > 0.8 * good) & (bad >= 1)) & ~(hole >= 3)
     n, m, k = best[3]
-    return best[1], dict(first=log[0], left=best[2], worst=(n, m, (45, 135, 225, 315, 110, 200)[k]))
+    q, mask, (pierced, holes) = best[4], best[1], best[2]                                                     # what only ever peeks through the outer garment goes, however small it is: dark trousers show through a light coat
+    peeks = ~mask & (q["bad"][1] >= 1) & (q["good"][1] <= 0.1 * q["bad"][1]) & (q["hole"][1] == 0)
+    if peeks.any():
+        mask, pierced = mask | peeks, round(max(pierced - 100 * float(q["bad"][1][peeks].sum()) / max(q["seen"], 1), 0.0), 3)
+    return mask, dict(first=log[0], left=(pierced, holes), worst=(n, m, (45, 135, 225, 315, 110, 200)[k]))
 
 
 def rating(pierced, holes):

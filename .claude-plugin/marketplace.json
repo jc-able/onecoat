@@ -1,6 +1,9 @@
 {
   "name": "onecoat",
-  "owner": { "name": "OneCoat" },
+  "description": "OneCoat: put any Meshy outfit on any Meshy hero, in Godot",
+  "owner": {
+    "name": "OneCoat"
+  },
   "plugins": [
     {
       "name": "onecoat",

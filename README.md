@@ -16,7 +16,7 @@ It comes with a **skill for AI agents** (Claude Code, Codex, Cursor and others),
 
 ## What you need
 
-- A **Meshy account with credits**. Meshy is needed to make the models. A hero with skeleton and one animation costs 38 credits, a garment 30 (December 2026). An agent or the command line needs a Pro plan or higher.
+- A **Meshy account with credits**. Meshy is needed to make the models. A hero with skeleton and one animation costs 38 credits, a garment 15 to 30 (December 2026). An agent or the command line needs a Pro plan or higher.
 - **[uv](https://docs.astral.sh/uv/)**, a small tool that installs Python programs, and **git**.
 - **[Godot](https://godotengine.org) 4.4** or newer, to play. If `onecoat doctor` does not find it, set the variable `GODOT` to the program file.
 - A computer with a Mac (Apple chip), Windows or Linux (64-bit). So far it was only tested on a Mac, with Godot 4.6.
@@ -97,7 +97,9 @@ Tested with the clothes and heroes of a real project, straight from Meshy and wi
 | Every garment on every hero | **128 of 128** | 0 | 0 |
 | Two garments together (coat over trousers, trousers in boots ...) | **368 of 368** | 0 | 0 |
 
-Green means that less than 0.3 % of the visible character is wrong while it walks and runs, yellow less than 1 %. The build took three to four minutes on a Mac mini with M4 and 16 GB. The same clothes also fitted a child of 1.05 m, a giant of 2.38 m, a dwarf and heroes in T-pose (30 of 30 green, two garments together 34 of 35, one yellow); these were altered versions of the same heroes.
+Green means that less than 0.3 % of the visible character is wrong while it walks and runs, yellow less than 1 %. The build took three to four minutes on a Mac mini with M4 and 16 GB. The same clothes also fitted a child of 1.05 m, a giant of 2.38 m, a dwarf and heroes in T-pose (30 of 30 green, two garments together 35 of 35); these were altered versions of the same heroes.
+
+**Brand-new models, made only with the prompts of the skill:** two heroes, a raincoat and trousers took 106 credits and a good three minutes of waiting, from the first prompt to the game in Godot. Meshy drew the coat twice and put shoes on the trousers, the program sorted out both. All fits were green.
 
 **Green only counts clipping.** Whether a garment also looks right, you see in the pictures of the report, so have a look at them.
 
@@ -109,9 +111,9 @@ Green means that less than 0.3 % of the visible character is wrong while it walk
 
 1. **One mannequin for everything.** The program has a neutral body with a net of points. It has 7,044 points, and point number 1440 is always the left elbow.
 2. **Every hero gets the same net.** It is pulled over the hero like a stocking, guided by the skeleton from Meshy.
-3. **Every garment is put on the mannequin.** Tops and trousers that look to the side are turned to the front. Then the program tries many sizes, positions and arm angles until the garment sits best and lays the arms into the sleeves, even when these are bent. At the end it cuts open the neck, sleeves and legs, because Meshy often closes them.
+3. **Every garment is put on the mannequin.** Tops and trousers that look to the side are turned to the front. Then the program tries many sizes, positions and arm angles until the garment sits best and lays the arms into the sleeves, even when these are bent. At the end it cuts open the neck, sleeves and legs, because Meshy often closes them, and takes off feet and shoes that Meshy put into trousers.
 4. **The net carries the garment to every hero**, gives it the hero's own skeleton and pushes it just above the skin.
-5. **What is covered is left out.** Skin that nobody sees cannot poke through. Trousers are tucked into boots and sleeves into gloves, and come out again when the boots or gloves are taken off.
+5. **What is covered is left out.** Skin that nobody sees cannot poke through. Trousers are tucked into boots and drawn in below a coat, sleeves are tucked into gloves, and all of it comes out again when the outer garment is taken off.
 6. **Then it is tested.** The program looks at the walking and running hero from twelve sides, counts every spot where something comes through, repairs what it can and reports the rest.
 
 The video about the method behind it: "One Coat, Eight Heroes".

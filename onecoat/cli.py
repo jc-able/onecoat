@@ -24,8 +24,10 @@ clothes/            one GLB per garment. The first word says where it belongs:
 onecoat.json        optional wishes, for example {{"clothes": {{"Upper_Red_Coat": {{"looser": 4}}}}}}
 """
 WISHES = dict(size=(float, "larger or smaller, 1.05 = 5 %% larger"), up=(float, "millimetres up (minus = down)"), forward=(float, "millimetres forward (minus = back)"), left=(float, "millimetres to the hero's left (boots and gloves: outwards)"),
-              looser=(float, "millimetres more air everywhere (minus = tighter)"), turn=(float, "degrees around the upright axis, if the model does not look to the front: 180, 90 or -90"))
-SWITCHES = dict(patch="close holes in the cloth with cloth", replace="glove or boot takes the place of the whole hand or foot", keep_length="leave the length of sleeves and legs as it is", keep_closed="do not cut openings for neck, arms and legs")
+              looser=(float, "millimetres more air everywhere (minus = tighter)"), turn=(float, "degrees around the upright axis, if the model does not look to the front: 180, 90 or -90"),
+              piece=(int, "which one to wear if the model holds several garments side by side, counted from the left"))
+SWITCHES = dict(patch="close holes in the cloth with cloth", replace="glove or boot takes the place of the whole hand or foot", keep_length="leave the length of sleeves and legs as it is", keep_closed="do not cut openings for neck, arms and legs", keep_feet="leave feet or shoes in trousers that came with them",
+                swap="the left glove or shoe is really the right one: let them change places")
 
 
 def godot(home=None, roots=None, windows=os.name == "nt"):
@@ -92,8 +94,13 @@ def build(a):
         say(f"STOP: something unexpected happened ({type(e).__name__}: {e})")
         say("finished: error")
         raise
-    if r["to_do"]:
-        say(f"  {len(r['to_do'])} place(s) worth a look, the report shows them and says what to try")
+    questions = [d for d in r["to_do"] if d["rating"] == "question"]
+    if len(r["to_do"]) > len(questions):
+        say(f"  {len(r['to_do']) - len(questions)} place(s) worth a look, the report shows them and says what to try")
+    for d in questions:
+        say(f"  question about {d['item']}: {d['what']}")
+        say(f"    picture: {Path(r['report']).parent / d['picture']}")
+        say(f"    if not:  {d['if_not']}")
     if not a.game and godot():
         say(f"  next:   onecoat play \"{a.project}\"")
     say("finished: ok")
@@ -147,6 +154,12 @@ def play(a):
 def look(a):
     out = Path(a.output).resolve()
     out.parent.mkdir(parents=True, exist_ok=True)
+    for k in ("hero", "wear", "angle"):                                # A,B and A, B and A B all mean the same
+        words = getattr(a, k)
+        if words:
+            if not a.project and len(words) > 1 and (Path(words[-1]) / "onecoat.json").exists():
+                a.project = words.pop()
+            setattr(a, k, ",".join(x.strip() for w in words for x in w.split(",") if x.strip()))
     if a.model:
         return look_at_model(a, out)
     if not a.project:
@@ -172,7 +185,7 @@ def look(a):
     zoom, height = a.zoom, a.height
     if a.close and a.wear:                                                                                    # as big as the first garment
         from .wardrobe import LOOK
-        slot = {i["name"]: i["slot"] for i in data["items"]}.get(a.wear.split(",")[0].strip())
+        slot = {i["name"]: i["slot"] for i in data["items"]}.get(a.wear.split(",")[0])
         z, size = LOOK.get(slot, (0.5, 1.1))
         zoom, height = zoom or 1.22 / size, z if height is None else height
     several = len(who) * len(angles) > 1
@@ -221,8 +234,10 @@ def look_at_model(a, out):
         weld = geo.weld(V, 1e-6)[1]
         meshes = [dict(V=V, F=m.F[m.mat == i], UV=m.UV, weld=weld, both=True, **surface(x, draw.picture(x["base"], 1024) if x.get("base") else None)) for i, x in enumerate(m.materials)]
         size = 1.1 * max(np.linalg.norm(V[:, :2], axis=1).max() * 2, np.ptp(V[:, 2]))
-        rows.append([draw.render(meshes, draw.View((np.sin(w), -np.cos(w), 0.12), (0, 0, 0), size, 520, 520), inside=(0.25, 0.12, 0.1)) for w in np.radians((0, 90, 180, 270))])
-        labels.append(f"{f.stem}, as downloaded   front (0), left side (90), back (180), right side (270)")
+        angles = [0.0, 90.0, 180.0, 270.0] if a.angle in (None, "all") else [float(x) for x in a.angle.split(",")]
+        target = (0, 0, ((0.5 if a.height is None else a.height) - 0.5) * np.ptp(V[:, 2]))
+        rows.append([draw.render(meshes, draw.View((np.sin(w), -np.cos(w), 0.12), target, size / (a.zoom or 1), 520, 520), inside=(0.25, 0.12, 0.1)) for w in np.radians(angles)])
+        labels.append(f"{f.stem}, as downloaded   " + ", ".join(f"{ {0: 'front', 90: 'left side', 180: 'back', 270: 'right side'}.get(w, '')} ({w:g})".strip() for w in angles))
     draw.sheet(rows, labels).save(out)
     print(out)
     return 0
@@ -296,8 +311,8 @@ def main(argv=None):
     c.add_argument("project", nargs="?", help="the project folder")
     c.add_argument("-o", "--output", default="look.png")
     c.add_argument("--game", help="the Godot project, if it is not <project>/game")
-    c.add_argument("--hero", help="one name, several with commas, or all"), c.add_argument("--wear", help="garments, separated by commas"), c.add_argument("--anim", help="name of an animation")
-    c.add_argument("--time", type=float, help="second of the animation"), c.add_argument("--angle", help="0 = front, 90 = the hero's left side, 180 = back. Several with commas, or all: front, left, back, right in one picture")
+    c.add_argument("--hero", nargs="+", help="one name, several, or all"), c.add_argument("--wear", nargs="+", help="one or several garments"), c.add_argument("--anim", help="name of an animation")
+    c.add_argument("--time", type=float, help="second of the animation"), c.add_argument("--angle", nargs="+", help="0 = front, 90 = the hero's left side, 180 = back. One or several, or all: front, left, back, right in one picture")
     c.add_argument("--zoom", type=float, help="2 = twice as close"), c.add_argument("--height", type=float, help="height the camera looks at, 0 = feet, 1 = head"), c.add_argument("--size", help="for example 900x1200")
     c.add_argument("--close", action="store_true", help="aim at the first garment"), c.add_argument("--side", type=float, help="move the camera to the right, as a part of the body height (minus = left), for example 0.2 for a hand")
     c.add_argument("--model", help="show this model as it was downloaded, from four sides: a GLB file, or with a project the name of a garment")
