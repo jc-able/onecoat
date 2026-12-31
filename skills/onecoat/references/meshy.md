@@ -72,7 +72,7 @@ Prompt:
 > Full body game character, **[a slim adult forest ranger with a short brown ponytail]**, standing in an A-pose, arms straight and clearly away from the body, legs slightly apart, barefoot, empty hands, wearing a plain skin-tight grey sports outfit with a short-sleeved top and knee-length leggings, no folds, no belt, no jewellery, no accessories, **[style]**
 
 - **A plain, tight sports outfit, because** everything a hero is made with stays on them forever, below the clothes. Keep it for every hero, never make them without clothes or in underwear.
-- **Hair short or tied, because** long hair goes through every collar.
+- **Hair short or tied, and no long beard, because** both go through every collar as soon as the head moves.
 - **Different body types** make the point of a wardrobe: slim, heavy, muscular, tall, short, old. Change only that part of the prompt.
 - **Triangles:** about 30,000 is right. Meshy gives a skeleton only to models with at most 380,000 triangles, therefore `--should-remesh`. More than 45,000 are simplified to 35,000 by `onecoat`, because every hero is loaded in the game.
 

@@ -154,12 +154,13 @@ def play(a):
 def look(a):
     out = Path(a.output).resolve()
     out.parent.mkdir(parents=True, exist_ok=True)
-    for k in ("hero", "wear", "angle"):                                # A,B and A, B and A B all mean the same
+    for k in ("hero", "wear", "angle", "model"):                       # A,B and A, B and A B all mean the same
         words = getattr(a, k)
         if words:
             if not a.project and len(words) > 1 and (Path(words[-1]) / "onecoat.json").exists():
                 a.project = words.pop()
-            setattr(a, k, ",".join(x.strip() for w in words for x in w.split(",") if x.strip()))
+            words = [x.strip() for w in words for x in ([w] if k == "model" and Path(w).is_file() else w.split(",")) if x.strip()]
+            setattr(a, k, words if k == "model" else ",".join(words))
     if a.model:
         return look_at_model(a, out)
     if not a.project:
@@ -221,7 +222,7 @@ def look_at_model(a, out):
     from . import draw, geo, glb
     from .wardrobe import find, surface
     rows, labels = [], []
-    for name in a.model.split(","):
+    for name in a.model:
         f = Path(name)
         if not f.is_file() and a.project:
             heroes, clothes = find(a.project)
@@ -237,7 +238,7 @@ def look_at_model(a, out):
         angles = [0.0, 90.0, 180.0, 270.0] if a.angle in (None, "all") else [float(x) for x in a.angle.split(",")]
         target = (0, 0, ((0.5 if a.height is None else a.height) - 0.5) * np.ptp(V[:, 2]))
         rows.append([draw.render(meshes, draw.View((np.sin(w), -np.cos(w), 0.12), target, size / (a.zoom or 1), 520, 520), inside=(0.25, 0.12, 0.1)) for w in np.radians(angles)])
-        labels.append(f"{f.stem}, as downloaded   " + ", ".join(f"{ {0: 'front', 90: 'left side', 180: 'back', 270: 'right side'}.get(w, '')} ({w:g})".strip() for w in angles))
+        labels.append(f"{f.resolve().parent.name + '/' if f.stem == 'model' else ''}{f.stem}, as downloaded   " + ", ".join(f"{ {0: 'front', 90: 'left side', 180: 'back', 270: 'right side'}.get(w, '')} ({w:g})".strip() for w in angles))
     draw.sheet(rows, labels).save(out)
     print(out)
     return 0
@@ -315,7 +316,7 @@ def main(argv=None):
     c.add_argument("--time", type=float, help="second of the animation"), c.add_argument("--angle", nargs="+", help="0 = front, 90 = the hero's left side, 180 = back. One or several, or all: front, left, back, right in one picture")
     c.add_argument("--zoom", type=float, help="2 = twice as close"), c.add_argument("--height", type=float, help="height the camera looks at, 0 = feet, 1 = head"), c.add_argument("--size", help="for example 900x1200")
     c.add_argument("--close", action="store_true", help="aim at the first garment"), c.add_argument("--side", type=float, help="move the camera to the right, as a part of the body height (minus = left), for example 0.2 for a hand")
-    c.add_argument("--model", help="show this model as it was downloaded, from four sides: a GLB file, or with a project the name of a garment")
+    c.add_argument("--model", nargs="+", help="show one or several models as they were downloaded, from four sides: GLB files, or with a project the names of garments")
     a = p.parse_args(argv)
     for stream in (sys.stdout, sys.stderr):                             # a name with unusual letters must not stop the program (Windows)
         if hasattr(stream, "reconfigure"):

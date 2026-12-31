@@ -66,7 +66,7 @@ Meshy's own file names can stay for heroes: the program finds the skeleton and t
 
 Start small: **one hero and two garments**, then build. Generate the rest when the first ones look right.
 
-**Look at every download before you build:** `onecoat look --model my_game/clothes/Upper_Red_Coat.glb -o download.png` shows it from four sides, free and without Godot (`--angle 30`, `--zoom 3 --height 0.1` for details). Torn edges, a second thumb or an empty back are cheaper to fix now than later. Three things need no new model, the program handles them and says so in the report: the same garment twice side by side, feet or shoes in trousers, gloves with the fingers up.
+**Look at every download before you build:** `onecoat look --model my_game/clothes/Upper_Red_Coat.glb -o download.png` shows it from four sides, free and without Godot (several files at once are fine, `--angle 30`, `--zoom 3 --height 0.1` for details). Torn edges, a second thumb or an empty back are cheaper to fix now than later. Three things need no new model, the program handles them and says so in the report: the same garment twice side by side, feet or shoes in trousers, gloves with the fingers up.
 
 ## 3. Build
 
