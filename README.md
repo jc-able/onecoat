@@ -18,7 +18,7 @@ It comes with a **skill for AI agents** (Claude Code, Codex, Cursor and others),
 
 - A **Meshy account with credits**. Meshy is needed to make the models. A hero with skeleton and one animation costs 38 credits, a garment 30 (December 2026). An agent or the command line needs a Pro plan or higher.
 - **[uv](https://docs.astral.sh/uv/)**, a small tool that installs Python programs, and **git**.
-- **[Godot](https://godotengine.org) 4.4** or newer, to play.
+- **[Godot](https://godotengine.org) 4.4** or newer, to play. If `onecoat doctor` does not find it, set the variable `GODOT` to the program file.
 - A computer with a Mac (Apple chip), Windows or Linux (64-bit). So far it was only tested on a Mac, with Godot 4.6.
 
 ## With an AI agent

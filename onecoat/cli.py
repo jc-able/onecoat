@@ -8,6 +8,7 @@
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -27,10 +28,34 @@ WISHES = dict(size=(float, "larger or smaller, 1.05 = 5 %% larger"), up=(float, 
 SWITCHES = dict(patch="close holes in the cloth with cloth", replace="glove or boot takes the place of the whole hand or foot", keep_length="leave the length of sleeves and legs as it is", keep_closed="do not cut openings for neck, arms and legs")
 
 
-def godot():
-    """the Godot program, or None"""
-    spots = [os.environ.get("GODOT", ""), shutil.which("godot") or "", shutil.which("godot4") or "", "/Applications/Godot.app/Contents/MacOS/Godot", str(Path.home() / "Applications/Godot.app/Contents/MacOS/Godot")]
-    return next((s for s in spots if s and Path(s).exists()), None)
+def godot(home=None, roots=None, windows=os.name == "nt"):
+    """the Godot program, or None: the variable GODOT, then the usual names, then the places where people unpack it (the newest one)"""
+    home = home or Path.home()
+    roots = roots or [Path(os.environ[k]) for k in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA") if os.environ.get(k)]
+    if os.environ.get("GODOT") and Path(os.environ["GODOT"]).exists():
+        return os.environ["GODOT"]
+    for name in ("godot", "godot4"):
+        if shutil.which(name):
+            return shutil.which(name)
+    for s in ("/Applications/Godot.app/Contents/MacOS/Godot", home / "Applications/Godot.app/Contents/MacOS/Godot"):
+        if Path(s).exists():
+            return str(s)
+    places = [home / x for x in ("Downloads", "Desktop", "Documents", "Godot", "Applications", ".local/bin", "bin", "scoop/apps/godot/current")] + [r / x for r in roots for x in (".", "Programs", "Godot", "Steam/steamapps/common/Godot Engine")] + [Path("C:/Godot"), Path("/opt")]
+    kind = ("*win64.exe", "*windows.64.exe", "godot.exe") if windows else ("*linux.x86_64", "*linuxbsd.*x86_64", "*linux.arm64")
+    found = []
+    for p in places:
+        for k in kind:
+            for pattern in (k if k == "godot.exe" else f"[Gg]odot{k}", f"[Gg]odot*/{k if k == 'godot.exe' else '[Gg]odot' + k}"):
+                try:
+                    found += [f for f in p.glob(pattern) if f.is_file() and "_v3" not in f.name]
+                except OSError:
+                    pass
+    return str(max(found, key=lambda f: [int(n) for n in re.findall(r"\d+", f.name)])) if found else None
+
+
+def ask(command, **more):
+    """run a program and read what it says, whatever letters it uses"""
+    return subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", **more)
 
 
 def new(a):
@@ -111,7 +136,7 @@ def play(a):
         print(f"There is no game yet. Run:  onecoat build \"{a.project}\"")
         return 1
     print("Godot reads the new files ...", flush=True)
-    r = subprocess.run([g, "--headless", "--path", str(game), "--import"], capture_output=True, text=True)
+    r = ask([g, "--headless", "--path", str(game), "--import"])
     wrong = [l for l in (r.stdout + r.stderr).splitlines() if "ERROR" in l]
     print("\n".join(wrong[:10]) if wrong else "  no errors")
     if a.check:
@@ -135,7 +160,7 @@ def look(a):
         print(f"There is no game yet. Run:  onecoat build \"{a.project}\"")
         return 1
     if not (game / ".godot" / "imported").exists() or (game / "wardrobe/wardrobe.json").stat().st_mtime > (game / ".godot").stat().st_mtime:
-        subprocess.run([g, "--headless", "--path", str(game), "--import"], capture_output=True)
+        ask([g, "--headless", "--path", str(game), "--import"])
     data = json.loads((game / "wardrobe/wardrobe.json").read_text("utf-8"))
     names = [h["name"] for h in data["heroes"]]
     who = names if a.hero == "all" else a.hero.split(",") if a.hero else names[:1]
@@ -156,7 +181,7 @@ def look(a):
                 for i, h in enumerate(who) for k, w in enumerate(angles)]
         (Path(d) / "list.json").write_text(json.dumps(jobs), "utf-8")
         start = time.time()
-        r = subprocess.run([g, "--path", str(game), "--", f"--shots={Path(d) / 'list.json'}"], capture_output=True, text=True, timeout=60 + 6 * len(jobs))
+        r = ask([g, "--path", str(game), "--", f"--shots={Path(d) / 'list.json'}"], timeout=60 + 6 * len(jobs))
         fine = all(Path(j["out"]).exists() and Path(j["out"]).stat().st_mtime >= start - 1 for j in jobs)
         if fine and several:
             from PIL import Image
@@ -224,14 +249,14 @@ def doctor(a):
     if not m:
         line(False, "Meshy", "command line tool not found. Models can also be made on meshy.ai. To install it: npm install -g meshy-cli@1", False)
     else:
-        v = (subprocess.run([m, "--version"], capture_output=True, text=True).stdout.strip().split() or ["?"])[-1].lstrip("v")
+        v = (ask([m, "--version"]).stdout.strip().split() or ["?"])[-1].lstrip("v")
         old = v.startswith("0.")
         line(not old, "Meshy", f"{v} {m}" + (", an old version. The commands of the skill need version 1: npm install -g meshy-cli@1" if old else ""), False)
-        r = subprocess.run([m, "balance"] + ([] if old else ["get"]), capture_output=True, text=True)
+        r = ask([m, "balance"] + ([] if old else ["get"]))
         line(r.returncode == 0, "account", "signed in" if r.returncode == 0 else "not signed in, run: meshy auth login", False)
     g = godot()
-    v = subprocess.run([g, "--version"], capture_output=True, text=True).stdout.strip().split("\n")[-1] if g else ""
-    line(bool(g), "Godot", f"{v} {g}" if g else "not found (4.4 or newer, https://godotengine.org). It is only needed to play", False)
+    v = ask([g, "--version"]).stdout.strip().split("\n")[-1] if g else ""
+    line(bool(g), "Godot", f"{v} {g}" if g else "not found. It is only needed to play: 4.4 or newer from https://godotengine.org. If you have it, set the variable GODOT to the program file", False)
     print("Everything needed is there." if good else "Something is missing, see above.")
     return 0 if good else 1
 
@@ -277,6 +302,9 @@ def main(argv=None):
     c.add_argument("--close", action="store_true", help="aim at the first garment"), c.add_argument("--side", type=float, help="move the camera to the right, as a part of the body height (minus = left), for example 0.2 for a hand")
     c.add_argument("--model", help="show this model as it was downloaded, from four sides: a GLB file, or with a project the name of a garment")
     a = p.parse_args(argv)
+    for stream in (sys.stdout, sys.stderr):                             # a name with unusual letters must not stop the program (Windows)
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
     return a.run(a) or 0
 
 
