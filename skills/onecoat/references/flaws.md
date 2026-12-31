@@ -1,0 +1,47 @@
+# Flaws: what they look like, what helps
+
+Order of work: **look at the picture, change one thing, build, look again.** Compare the number in `report.json` before and after, and undo what did not help (`--reset`). Settings are written to `my_game/onecoat.json`, one entry per garment, and count for all heroes.
+
+## Clipping
+
+| Picture | Reason | What helps |
+|---|---|---|
+| spots of skin on a shirt or coat, mostly at the shoulder, chest or seat | the cloth lies very close and moves less than the skin | `--looser 5`, up to `10` |
+| skin at the edge of gloves or boots | the hand or foot is bigger than the model | `--size 1.06`, then `--replace` (the glove takes the place of the hand) |
+| trousers shine through the hem of a coat | both stand off equally far | coat `--looser 8`, or trousers `--looser -3` |
+| trousers shine through boots | boots are narrow | boots `--size 1.05` |
+| arm goes into a wide coat while walking | a stiff body part, the animation knows nothing about the coat | another animation with arms further out, or `--size 0.95` |
+| a skirt or a long coat is cut by the thigh while running | cloth follows the bones, it does not swing | a shorter garment, or live with it |
+
+## Fit
+
+| Picture | What helps |
+|---|---|
+| far too big or too small, sits at the wrong height | the program misread the garment. `--size 0.9` / `1.1`, `--up`, `--forward`. In `onecoat.json` a size can also be three numbers: `"size": [1.0, 1.1, 1.0]` for width, depth, height |
+| looks backwards or upside down | the model does not face the front. Generate it again, or turn it in Meshy and export it again |
+| sleeves end at the wrist but were meant to be short of it (or longer) | `--keep-length` |
+| the neck, a sleeve or a leg is still closed | generate it again with "empty and hollow, open at the neck and the sleeves" |
+| something was cut open that should be closed (a mitten, a hood) | `--keep-closed` |
+| a boot or glove exists only for one side | the program mirrors it. With letters or a left-right design, generate a pair |
+
+## Holes and surfaces
+
+| Picture | What helps |
+|---|---|
+| "open spot(s) in the cloth were closed" in the report | Meshy left a hole, the program filled it with cloth in a plain matching colour. Fine if you do not notice it. If the gap belongs to the design: `--no-patch` |
+| one looks into the hollow body from below or from the side | `--looser -3`, else generate again |
+| ragged edges at the neck or the hem | they come from the model. "clean straight hem" in the prompt helps |
+| blurry or wrong colours | the texture of the model. In Meshy, texture it again without making a new shape |
+
+## Heroes
+
+| Message or picture | Reason |
+|---|---|
+| "no file with a skeleton" | the hero was not rigged, or was downloaded without skin. Rig it in Meshy, take the GLB |
+| clothes sit fine, but the hero's own shirt shows | the hero was generated with clothes on. Generate in underwear |
+| fingers or arms are pulled along by the coat | arms too close to the body in the model. Generate with "arms clearly away from the body" |
+| the hero stands completely still | no idle animation in the folder |
+
+## Adjust or generate again?
+
+**Adjust** when the garment has the right shape and only sits a little wrong. **Generate again** when a piece is missing, the back is empty, two items are melted together, a person is inside, or two adjustments did not help. A new model costs about 30 credits and a minute, so ask first and then change the sentence in the prompt that caused the flaw.

@@ -1,0 +1,11 @@
+{
+  "name": "onecoat",
+  "owner": { "name": "OneCoat" },
+  "plugins": [
+    {
+      "name": "onecoat",
+      "source": "./",
+      "description": "Make characters with swappable clothes for Godot out of Meshy models."
+    }
+  ]
+}

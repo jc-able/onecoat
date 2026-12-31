@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "onecoat"
+description = "Fits clothes made with Meshy to any humanoid made with Meshy, and builds a wardrobe for Godot."
+readme = "README.md"
+requires-python = ">=3.10,<3.14"
+license = { text = "MIT" }
+dependencies = ["numpy>=1.26", "scipy>=1.11", "pillow>=10", "numba>=0.60", "embreex>=2.17"]
+dynamic = ["version"]
+
+[project.scripts]
+onecoat = "onecoat.cli:main"
+
+[tool.setuptools]
+packages = ["onecoat"]
+include-package-data = true
+
+[tool.setuptools.dynamic]
+version = { attr = "onecoat.__version__" }
+
+[tool.setuptools.package-data]
+onecoat = ["data/*", "godot/**/*"]

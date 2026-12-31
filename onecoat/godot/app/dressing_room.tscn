@@ -1,0 +1,9 @@
+[gd_scene load_steps=3 format=3]
+
+[ext_resource type="Script" path="res://app/dressing_room.gd" id="1_room"]
+[ext_resource type="PackedScene" path="res://app/studio.tscn" id="2_studio"]
+
+[node name="DressingRoom" type="Node3D"]
+script = ExtResource("1_room")
+
+[node name="Studio" parent="." instance=ExtResource("2_studio")]

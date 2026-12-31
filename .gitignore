@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+*.egg-info/
+build/
+dist/
+.venv/
+.DS_Store
+.godot/
+*.import
+*.uid
+# projects made with onecoat stay on your computer
+/my_*/
+.onecoat/

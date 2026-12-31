@@ -1,0 +1,307 @@
+class_name OneCoatHero
+extends Node3D
+## A hero that can change clothes. This is the only script you need in your own game.
+##
+## Copy this file and the folder "wardrobe" into your project. Then write:
+##
+##     var hero := OneCoatHero.new()
+##     add_child(hero)
+##     hero.load_hero("Mia")          # a hero name from wardrobe.json
+##     hero.wear("Upper_Coat")        # an item name from wardrobe.json
+##     hero.play("walking")           # an animation of this hero
+##
+## The feet stand at the origin of this node and the hero looks along +Z.
+
+## The hero put something on, took something off or was swapped for another hero.
+signal outfit_changed
+
+const WARDROBE := "res://wardrobe/"
+
+## Optional: put this script on a Node3D in the editor and fill these in. No other code needed.
+@export var start_hero := ""
+@export var start_outfit: Array[String] = []
+
+## What wardrobe.json knows about the hero that is loaded: idle, walk, run, animations, items ...
+var info := {}
+var hero_name := ""
+var height := 1.7                                   # in metres
+var skeleton: Skeleton3D
+var player: AnimationPlayer                         # stays null if the hero has no animations
+
+var _rig: Node                                      # the loaded hero scene
+var _body: MeshInstance3D
+var _choice := {}                                   # slot -> item name, everything that was picked
+var _worn := {}                                     # item name -> MeshInstance3D that is on the hero now
+
+static var _catalog := {}
+static var _scenes := {}                            # file name -> loaded scene
+static var _triangles := {}                         # mesh -> its triangles, sorted by hide number
+
+
+func _ready() -> void:
+	if start_hero != "" and load_hero(start_hero):
+		for item in start_outfit:
+			wear(item)
+
+
+# ---------------------------------------------------------------- the wardrobe
+
+## The content of wardrobe.json. It is read once. Empty if there is no wardrobe.
+static func catalog() -> Dictionary:
+	var file := WARDROBE + "wardrobe.json"
+	if _catalog.is_empty() and FileAccess.file_exists(file):
+		var data: Variant = JSON.parse_string(FileAccess.get_file_as_string(file))
+		if data is Dictionary:
+			_catalog = data
+	return _catalog
+
+
+static func hero_names() -> PackedStringArray:
+	var names := PackedStringArray()
+	for hero: Dictionary in catalog().get("heroes", []):
+		names.append(hero.name)
+	return names
+
+
+## The slot of an item ("Upper", "Lower", ...), or "" if there is no such item.
+static func slot_of(item_name: String) -> String:
+	for item: Dictionary in catalog().get("items", []):
+		if item.name == item_name:
+			return item.slot
+	return ""
+
+
+# ---------------------------------------------------------------- the hero
+
+## Shows another hero. The outfit and the animation stay. Returns false if that did not work.
+func load_hero(new_name: String) -> bool:
+	var found := {}
+	for hero: Dictionary in catalog().get("heroes", []):
+		if hero.name == new_name:
+			found = hero
+	if found.is_empty():
+		push_error("OneCoat: there is no hero '%s' in %swardrobe.json. Heroes: %s" % [new_name, WARDROBE, ", ".join(hero_names())])
+		return false
+	var scene := _load_scene(found.file)
+	if scene == null:
+		return false
+
+	var clip := current_animation()
+	var clip_time := player.current_animation_position if clip != "" else 0.0
+	if _rig:
+		_rig.free()                                 # the clothes hang on the old skeleton and go with it
+	_worn.clear()
+
+	_rig = scene.instantiate()
+	add_child(_rig)
+	info = found
+	hero_name = new_name
+	height = found.get("height", 1.7)
+	skeleton = _find(_rig, "Skeleton3D")
+	_body = _find(_rig, "MeshInstance3D")
+	player = _find(_rig, "AnimationPlayer")
+	if skeleton == null or _body == null:
+		push_error("OneCoat: %s%s has no skeleton or no body." % [WARDROBE, found.file])
+		skeleton = null
+		return false
+	if player:
+		for anim in player.get_animation_list():
+			player.get_animation(anim).loop_mode = Animation.LOOP_LINEAR
+		if not player.has_animation(clip):
+			clip = clip_for("idle")
+			clip_time = 0.0
+		if clip != "":
+			play(clip, 0.0)
+			player.seek(fmod(clip_time, player.current_animation_length), true)
+	_dress()
+	return true
+
+
+## Plays an animation of this hero, for example "walking". blend: seconds to fade over from the last one.
+func play(anim_name: String, blend := 0.2) -> void:
+	if anim_name == "":
+		return                                      # clip_for() gives "" for a hero without animations
+	if player == null or not player.has_animation(anim_name):
+		push_warning("OneCoat: %s has no animation '%s'. Animations: %s" % [hero_name, anim_name, ", ".join(animations())])
+	elif player.current_animation != anim_name:
+		player.play(anim_name, blend)
+
+
+## The name of the animation that plays now, or "".
+func current_animation() -> String:
+	if player == null:
+		return ""
+	return player.current_animation
+
+
+func animations() -> PackedStringArray:
+	return PackedStringArray(info.get("animations", []))
+
+
+## The right animation for "idle", "walk" or "run", or the next best one. "" if the hero has none.
+func clip_for(kind: String) -> String:
+	for wish: String in {"idle": ["idle"], "walk": ["walk", "run"], "run": ["run", "walk"]}.get(kind, []):
+		var clip: Variant = info.get(wish)
+		if clip is String and player and player.has_animation(clip):
+			return clip
+	return animations()[0] if player and animations().size() > 0 else ""
+
+
+# ---------------------------------------------------------------- the clothes
+
+## Puts an item on. It replaces whatever was in the same slot.
+func wear(item_name: String) -> void:
+	var slot := slot_of(item_name)
+	if slot == "":
+		push_error("OneCoat: there is no item '%s' in %swardrobe.json." % [item_name, WARDROBE])
+		return
+	if skeleton and not can_wear(item_name):
+		push_warning("OneCoat: '%s' was not made for %s." % [item_name, hero_name])
+	_choice[slot] = item_name
+	_dress()
+
+
+## Empties a slot, for example take_off("Upper").
+func take_off(slot: String) -> void:
+	_choice.erase(slot)
+	_dress()
+
+
+## What the hero is wearing: slot -> item name.
+func outfit() -> Dictionary:
+	var result := {}
+	for slot: String in _choice:
+		if _worn.has(_choice[slot]):
+			result[slot] = _choice[slot]
+	return result
+
+
+## Changes the whole outfit at once: slot -> item name. {} undresses the hero.
+func set_outfit(new_outfit: Dictionary) -> void:
+	_choice.clear()
+	for slot: String in new_outfit:
+		if slot_of(new_outfit[slot]) == slot:
+			_choice[slot] = new_outfit[slot]
+	_dress()
+
+
+## Can this hero wear the item? (Was the item fitted to this hero?)
+func can_wear(item_name: String) -> bool:
+	return info.get("items", {}).has(item_name)
+
+
+# ---------------------------------------------------------------- how dressing works
+
+# Makes the clothes on the hero match the choice, then cuts away everything that is covered.
+func _dress() -> void:
+	if skeleton == null:
+		return                                      # no hero yet, load_hero() will call this again
+	for item: String in _worn.keys():
+		if not item in _choice.values():
+			_worn[item].free()
+			_worn.erase(item)
+	for item: String in _choice.values():
+		if not _worn.has(item) and can_wear(item):
+			_put_on(item)
+	_hide_covered(_body, info.get("hidden", {}))
+	for item: String in _worn:
+		_hide_covered(_worn[item], info.items[item].get("hidden", {}))
+	outfit_changed.emit()
+
+
+# A garment file has its own copy of the skeleton. We only need the cloth, and hang it on the hero's skeleton.
+func _put_on(item: String) -> void:
+	var scene := _load_scene(info.items[item].file)
+	if scene == null:
+		return
+	var rig := scene.instantiate()
+	var cloth: MeshInstance3D = _find(rig, "MeshInstance3D")
+	if cloth:
+		cloth.owner = null
+		cloth.get_parent().remove_child(cloth)
+		skeleton.add_child(cloth)
+		cloth.skeleton = NodePath("..")
+		_worn[item] = cloth
+	rig.free()
+
+
+# Every triangle carries a number (stored in UV2.x). The wardrobe lists for every item which numbers it covers.
+# Leaving those triangles out is what keeps skin from poking through the clothes.
+func _hide_covered(part: MeshInstance3D, rules: Dictionary) -> void:
+	var hidden := {}
+	for item: String in _worn:
+		for number: float in rules.get(item, []):
+			hidden[int(number)] = true
+	if not part.has_meta("full_mesh"):
+		part.set_meta("full_mesh", part.mesh)
+	elif part.get_meta("hidden").hash() == hidden.hash():
+		return                                      # nothing changed for this part
+	part.set_meta("hidden", hidden)
+	part.mesh = _mesh_without(part.get_meta("full_mesh"), hidden)
+
+
+static func _mesh_without(full: Mesh, hidden: Dictionary) -> ArrayMesh:
+	var mesh := ArrayMesh.new()
+	for surface: Dictionary in _sorted_triangles(full):
+		var index := PackedInt32Array()
+		for number: int in surface.groups:
+			if number == 0 or not hidden.has(number):        # 0 is never hidden
+				index.append_array(surface.groups[number])
+		if index.is_empty():
+			continue
+		var arrays: Array = surface.arrays.duplicate()
+		arrays[Mesh.ARRAY_INDEX] = index
+		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays, [], {}, surface.flags)
+		mesh.surface_set_material(mesh.get_surface_count() - 1, surface.material)
+	return mesh
+
+
+# Sorts the triangles of a mesh by their number. Slow in GDScript, so it is done once per mesh and kept.
+static func _sorted_triangles(full: Mesh) -> Array:
+	if _triangles.has(full):
+		return _triangles[full]
+	var surfaces := []
+	for s in full.get_surface_count():
+		var arrays := full.surface_get_arrays(s)
+		var index: PackedInt32Array = arrays[Mesh.ARRAY_INDEX]
+		var groups := {}
+		if arrays[Mesh.ARRAY_TEX_UV2] == null:
+			groups[0] = index
+		else:
+			var uv2: PackedVector2Array = arrays[Mesh.ARRAY_TEX_UV2]
+			for i in range(0, index.size(), 3):
+				var number := roundi(uv2[index[i]].x)
+				if not groups.has(number):
+					groups[number] = PackedInt32Array()
+				groups[number].append(index[i])
+				groups[number].append(index[i + 1])
+				groups[number].append(index[i + 2])
+		surfaces.append({
+			"arrays": arrays,
+			"groups": groups,
+			"flags": full.surface_get_format(s) & Mesh.ARRAY_FLAG_USE_8_BONE_WEIGHTS,
+			"material": full.surface_get_material(s),
+		})
+	_triangles[full] = surfaces
+	return surfaces
+
+
+# ---------------------------------------------------------------- helpers
+
+static func _load_scene(file: String) -> PackedScene:
+	if not _scenes.has(file):
+		var path := WARDROBE + file
+		var scene := load(path) as PackedScene if ResourceLoader.exists(path) else null
+		if scene == null:
+			push_error("OneCoat: cannot load %s. Is the file there? Open the project once in the Godot editor, so that new files get imported." % path)
+			return null
+		if _scenes.size() >= 80:                    # do not fill the memory with a huge wardrobe
+			_scenes.clear()
+			_triangles.clear()
+		_scenes[file] = scene
+	return _scenes[file]
+
+
+static func _find(root: Node, type: String) -> Node:
+	var found := root.find_children("*", type, true, false)
+	return found[0] if found.size() > 0 else null

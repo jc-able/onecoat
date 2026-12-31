@@ -1,0 +1,82 @@
+"""The report: which garment fits which hero, with pictures. report.html is for people, report.json for agents."""
+import html
+import json
+from pathlib import Path
+
+ORDER = ("green", "beta", "yellow", "red")
+COLOUR = dict(green="#4f9d69", yellow="#e0a526", red="#d9534f", beta="#8aa5a3")
+STYLE = """body{font:16px/1.5 system-ui,sans-serif;margin:0;background:#eaf3f1;color:#143c42}main{max-width:1180px;margin:auto;padding:28px}h1{color:#0f4c4f;margin:0 0 4px}h2{color:#0f4c4f;margin:40px 0 8px}
+.wide{overflow-x:auto}table{border-collapse:separate;border-spacing:4px}th{text-align:left;font-weight:600;padding:4px 10px}td{border-radius:8px;padding:6px 12px;color:#fff;text-align:center}td a{color:#fff;text-decoration:none}
+.card{background:#fdf3e3;border-radius:14px;padding:14px 18px;margin:12px 0}.card img,.note img{max-width:100%;border-radius:8px;display:block;margin-top:8px}.dot{display:inline-block;width:13px;height:13px;border-radius:50%;margin-right:7px}small{color:#527}
+.note{background:#fff6e8;border-left:5px solid #f28c38;padding:8px 14px;border-radius:6px;margin:10px 0}code{background:#0f4c4f;color:#fdf3e3;border-radius:6px;padding:2px 8px;font-size:14px;overflow-wrap:anywhere}"""
+
+
+def attempt(slot, pierced, holes):
+    """what to try first: reason, options of "onecoat adjust" """
+    if holes > pierced:
+        return "Somewhere you can look into the hollow body.", "--looser -3"
+    if slot in ("Feet", "Hands"):
+        return "The skin comes through a little.", "--size 1.06"
+    return "The skin comes through a little.", "--looser 4"
+
+
+def places(r):
+    """everything that is not green, the worst first. The same problem on several heroes is one entry"""
+    out, slot = {}, {i["name"]: i["slot"] for i in r["data"]["items"]}
+    for h, x in r["heroes"].items():
+        if "checks" not in x:
+            continue
+        for n, c in x["checks"].items():
+            if c["rating"] in ("yellow", "red"):
+                out.setdefault((n, None), []).append((c["pierced"] + c["holes"], h, c))
+        for q in x["pairs"]:
+            if q["rating"] in ("yellow", "red"):
+                out.setdefault((q["inner"], q["outer"]), []).append((q["pierced"] + q["holes"], h, q))
+    todo = []
+    for (a, b), found in out.items():
+        much, hero, c = max(found, key=lambda t: t[0])
+        if b is None:
+            text, options = attempt(slot[a], c["pierced"], c["holes"])
+            change = a
+        else:
+            text, change, options = f"{a} comes through {b} a little.", b, "--size 1.05" if slot[b] in ("Feet", "Hands") else "--looser 5"
+        todo.append(dict(rating=c["rating"], item=a, **(dict(together_with=b) if b else {}), clipping_percent=round(much, 2), worst_hero=hero, heroes=[h for _, h, _ in sorted(found, key=lambda t: -t[0])], what=text,
+                         try_first=f'onecoat adjust "{r["project"]}" {change} {options} --build', picture=f"pictures/{hero}__{a}" + (f"__{b}" if b else "") + ".jpg"))
+    return sorted(todo, key=lambda d: (-ORDER.index(d["rating"]), -d["clipping_percent"]))
+
+
+def write(folder, r):
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    heroes, clothes, todo = r["data"]["heroes"], r["data"]["items"], places(r)
+    small = dict(summary={k: sum(c["rating"] == k for h in heroes for c in r["heroes"][h["name"]]["checks"].values()) for k in ORDER}, to_do=todo, not_used=r["problems"],
+                 heroes={h["name"]: dict(height=r["heroes"][h["name"]]["height"], animations=r["heroes"][h["name"]]["clips"], clothes=r["heroes"][h["name"]]["checks"], pairs=r["heroes"][h["name"]]["pairs"]) for h in heroes},
+                 clothes={n: {k: v for k, v in c.items() if k in ("slot", "fit", "notes", "triangles")} for n, c in r["clothes"].items()})
+    (folder / "report.json").write_text(json.dumps(small, indent=1), "utf-8")
+    e = html.escape
+    dot = lambda x: f"<span class=dot style='background:{COLOUR[x]}'></span>"
+    o = [f"<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'><title>OneCoat report</title><style>{STYLE}</style><main><h1>OneCoat report</h1><p>{len(heroes)} heroes, {len(clothes)} garments, {r['seconds']} seconds. "
+         "The numbers say how much of the character is wrong while it moves, in percent of what you see of it. Green is fine, yellow deserves a look, red needs help.</p>"]
+    for n, t in r["problems"].items():
+        o.append(f"<div class=note><b>{e(n)}</b> was not used: {e(t)}</div>")
+    o.append("<div class=wide><table><tr><th></th>" + "".join(f"<th>{e(h['name'])}</th>" for h in heroes) + "</tr>")
+    for i in clothes:
+        o.append(f"<tr><th>{e(i['name'])}</th>" + "".join(cell(r["heroes"][h["name"]]["checks"][i["name"]], i["name"]) for h in heroes) + "</tr>")
+    o.append("</table></div>")
+    o.append("<h2>Whole outfits</h2>" + "".join(f"<div class=card><b>{e(h['name'])}</b><img loading=lazy src='pictures/{e(h['name'])}__outfits.jpg'></div>" for h in heroes))
+    if todo:
+        o.append("<h2>Worth a look</h2><p>Look at the picture first. If you see nothing wrong, leave it.</p>")
+        for d in todo:
+            name = f"<b>{e(d['item'])}</b>" + (f" under <b>{e(d['together_with'])}</b>" if "together_with" in d else "")
+            o.append(f"<div class=note>{dot(d['rating'])}{name}: {e(d['what'])} Worst on {e(d['worst_hero'])} ({d['clipping_percent']} %), {len(d['heroes'])} of {len(heroes)} heroes.<br>Try: <code>{e(d['try_first'])}</code><img loading=lazy src='{e(d['picture'])}'></div>")
+    for i in clothes:
+        o.append(f"<h2 id='{e(i['name'])}'>{e(i['name'])}</h2>" + "".join(f"<div class=note>{e(t)}</div>" for t in r["clothes"][i["name"]]["notes"]))
+        for h in heroes:
+            q = r["heroes"][h["name"]]["checks"][i["name"]]
+            o.append(f"<div class=card>{dot(q['rating'])}<b>{e(h['name'])}</b> <small>front, back, moving, worst moment. Pierced {q['pierced']} %, holes {q['holes']} %</small><img loading=lazy src='pictures/{e(h['name'])}__{e(i['name'])}.jpg'></div>")
+    (folder / "report.html").write_text("\n".join(o) + "</main>", "utf-8")
+    return todo
+
+
+def cell(c, item):
+    return f"<td style='background:{COLOUR[c['rating']]}'><a href='#{html.escape(item)}'>{'beta' if c['rating'] == 'beta' else format(c['pierced'] + c['holes'], '.2f')}</a></td>"

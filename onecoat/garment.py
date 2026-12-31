@@ -1,0 +1,469 @@
+"""Clothes: reads a raw Meshy garment and puts it on the mannequin without help.
+
+A raw garment has no real size, its arms or legs point somewhere, and its openings are closed with lids. The mannequin is moved, sized and posed
+inside the garment until it fills it best. Then both go back to the rest pose together, and everything the body passes through is cut open."""
+from pathlib import Path
+
+import re
+
+import numpy as np
+from scipy.optimize import minimize
+
+from . import glb
+from .geo import *
+from .hero import BONES, PARTS, mannequin, skin
+
+SLOTS = ("Upper", "Lower", "Feet", "Hands")                             # finished
+BETA = ("Head", "Back", "Waist")                                        # may work, no promises
+GAP = 0.008                                                             # metres of air between skin and cloth the placement aims for
+WORDS = dict(Upper=("upper", "top", "shirt", "tshirt", "coat", "jacket", "vest", "hoodie", "sweater", "armor", "chest", "torso", "robe", "tunic", "dress"), Lower=("lower", "bottom", "pants", "trousers", "jeans", "shorts", "skirt", "leggings", "legs"),
+             Feet=("feet", "foot", "boots", "boot", "shoes", "shoe", "sneakers", "sandals", "flippers"), Hands=("hands", "hand", "gloves", "glove", "gauntlets", "gauntlet", "mittens", "bracers"),
+             Head=("head", "hat", "cap", "helmet", "hair", "hood", "mask", "goggles", "glasses"), Back=("back", "backpack", "pack", "cape", "wings"), Waist=("waist", "belt", "pouch", "hip", "bag"))
+
+
+def slot_of(name):
+    """the slot is the first word of the file name: Upper_Red_Coat -> Upper"""
+    words = name.replace("-", "_").replace(" ", "_").lower().split("_")
+    for w in words[:1] + words:
+        for slot, known in WORDS.items():
+            if w in known:
+                return slot
+    return None
+
+
+class Garment:
+    """V, F, UV, mat, materials as in the file; X = the welded points where they are now, Fw = triangles of the welded points"""
+
+
+def load(path, slot=None):
+    m = glb.read(path)
+    g = Garment()
+    g.name, g.path = Path(path).stem, Path(path)
+    g.slot = slot or slot_of(g.name)
+    if g.slot is None:
+        raise glb.ModelError(f"{g.name}: I cannot tell what this is. Start the file name with Upper_, Lower_, Feet_ or Hands_, for example Upper_{g.name}.glb")
+    g.V, g.F, g.UV, g.mat, g.materials = m.V, m.F, m.UV, m.mat, m.materials
+    mid = (g.V.max(0) + g.V.min(0)) / 2
+    g.unit = 1.0 / np.ptp(g.V, axis=0).max()
+    g.V = (g.V - mid) * g.unit                                                                           # longest side = 1, middle = 0
+    g.first, g.inv = weld(g.V, 1e-6)
+    g.X, g.Fw = g.V[g.first], g.inv[g.F]
+    ok = (g.Fw[:, 0] != g.Fw[:, 1]) & (g.Fw[:, 1] != g.Fw[:, 2]) & (g.Fw[:, 0] != g.Fw[:, 2])
+    g.F, g.Fw, g.mat = g.F[ok], g.Fw[ok], g.mat[ok]
+    g.notes = []
+    return g
+
+
+# ------------------------------------------------------------------ the mannequin takes the pose of the garment
+
+def pose_matrices(arm=0.0, elbow=0.0, leg=0.0, forward=0.0):
+    """degrees: arm = lifted sideways, elbow = forearm lifted further, leg = legs apart, forward = arms to the front"""
+    man, E = mannequin(), np.eye(3)
+    A = {b: np.c_[E, np.zeros(3)] for b in BONES}
+    for s, k in (("Left", -1), ("Right", 1)):
+        turn = lambda R, p: np.c_[R, p - R @ p]
+        join = lambda a, b: np.c_[a[:, :3] @ b[:, :3], a[:, :3] @ b[:, 3] + a[:, 3]]
+        a = turn(axis_angle((1, 0, 0), -forward) @ axis_angle((0, 1, 0), k * arm), man.J[s + "Arm"])
+        half = turn(axis_angle((0, 1, 0), k * max(arm - 20, 0) * 0.25), man.J[s + "Shoulder"])
+        A[s + "Shoulder"] = half
+        A[s + "Arm"] = a = join(half, a) if arm > 20 else a
+        A[s + "ForeArm"] = A[s + "Hand"] = join(a, turn(axis_angle((0, 1, 0), k * elbow), man.J[s + "ForeArm"]))
+        A[s + "UpLeg"] = A[s + "Leg"] = A[s + "Foot"] = A[s + "ToeBase"] = turn(axis_angle((0, 1, 0), k * leg), man.J[s + "UpLeg"])
+    return np.stack([A[b] for b in BONES])
+
+
+def skin_samples():
+    """9000 spots spread evenly over the mannequin; the anchors of all garments are numbers of these spots"""
+    if "s" not in Body.cache:
+        man = mannequin()
+        S = Surface(man.V, man.F, 9000, seed=3)
+        Body.cache["s"] = S, np.einsum("ij,ijb->ib", S.bar, man.W[man.F[S.tri]]), man.part[man.F[S.tri]].max(1)
+    return Body.cache["s"]
+
+
+class Body:
+    """samples of the posed mannequin; the parts the garment does not belong to are left out"""
+    cache = {}
+
+    def __init__(self, parts, matrices=None, **pose):
+        man = mannequin()
+        S, W, part = skin_samples()
+        keep = np.isin(part, [PARTS.index(p) for p in parts])
+        A = pose_matrices(**pose) if matrices is None else matrices
+        self.index = np.where(keep)[0]
+        self.rest, self.W, self.part = S.p[keep], W[keep], part[keep]
+        self.p = skin(self.rest, self.W, A)
+        n = np.einsum("vb,bij,vj->vi", self.W, A[:, :, :3], S.n[keep])
+        self.n = n / np.linalg.norm(n, axis=1, keepdims=True)
+        self.tree = cKDTree(self.p)
+
+    def cut(self, keep):
+        self.rest, self.W, self.part, self.p, self.n, self.index = [x[keep] for x in (self.rest, self.W, self.part, self.p, self.n, self.index)]
+        self.tree = cKDTree(self.p)
+
+
+def misfit(q, qn, tree, B, cover, s, t):
+    """how badly the body fits into the garment, in centimetres (0 = the cloth lies everywhere just above the skin)"""
+    y = q * s + t
+    d, j = B.tree.query(y, distance_upper_bound=0.5)
+    j = np.minimum(j, len(B.p) - 1)
+    d = np.minimum(d, 0.5) * np.where(np.einsum("ij,ij->i", y - B.p[j], B.n[j]) < 0, -1, 1)
+    a = np.where(d < GAP, np.minimum(GAP - d, 0.05) * 3, np.minimum(d - GAP, 0.08)).mean()
+    b = np.minimum(tree.query((B.p[cover] - t) / s)[0] * np.mean(s), 0.08).mean() if len(cover) else 0
+    return 100 * (a + 0.7 * b)
+
+
+def samples(g, count=2600, keep=None):
+    S = Surface(g.X, g.Fw, count, keep=keep, seed=5)
+    fn = face_normals(g.X, g.Fw)
+    return S.p, fn[S.tri]
+
+
+def search(q, qn, body, starts, free, prior=None, log=None):
+    """coarse search over many starts, then a fine one from the best few. body(pose) -> Body and the points that must be covered"""
+    tree = cKDTree(q)
+    made = {}
+
+    def get(pose):
+        key = tuple(np.round(list(pose.values()), 1))
+        if key not in made:
+            made[key] = body(**pose)
+        return made[key]
+
+    def cost(x):
+        s, t, pose = free(x)
+        B, cover = get({k: round(float(v), 1) for k, v in pose.items()})
+        return misfit(q, qn, tree, B, cover, s, t) + (prior(x, s, t) if prior else 0)
+
+    scored = sorted(((cost(np.array(x)), tuple(x)) for x in starts), key=lambda c: c[0])
+    best, tried = None, []
+    for c, x in scored:
+        if len(tried) == 4:
+            break
+        if any(np.abs((np.array(x) - np.array(y)) / STEP[:len(x)]).max() < 1.5 for y in tried):
+            continue
+        tried.append(x)
+        x = np.array(x, float)
+        simplex = np.vstack([x] + [x + np.eye(len(x))[i] * STEP[i] for i in range(len(x))])
+        r = minimize(cost, x, method="Nelder-Mead", options=dict(initial_simplex=simplex, maxfev=260, xatol=1e-3, fatol=2e-3))
+        if best is None or r.fun < best.fun:
+            best = r
+    return best
+
+
+STEP = np.array([0.08, 0.02, 0.03, 8.0, 0.06, 0.06, 6.0])               # size (log), depth, height, angle, width (log), depth size (log), second angle
+
+
+def place(g, log=print):
+    """puts the garment on the mannequin; g.X is then in metres in the rest pose"""
+    dict(Upper=place_upper, Lower=place_lower, Feet=place_feet, Hands=place_hands).get(g.slot, place_beta)(g)
+    return g
+
+
+def hollow(g, q, up=(0.25, 0.4, 0.55)):
+    """inner radius of a hat or a belt: from the middle axis outwards to the first surface. None if there is no hollow"""
+    R, out = Rays(g.X, g.Fw), []
+    a = np.linspace(0, 2 * np.pi, 24, endpoint=False)
+    d = np.stack([np.cos(a), np.sin(a), 0 * a], 1)
+    low, high = q[:, 2].min(), q[:, 2].max()
+    for u in up:
+        t = R.hit(np.repeat([[0.0, 0.0, low + u * (high - low)]], len(a), 0), d, 2.0)[0]
+        if np.isfinite(t).mean() > 0.6:
+            out.append(np.median(t[np.isfinite(t)]))
+    return max(out) if out else None
+
+
+def place_beta(g):
+    """BETA: hats and hair, backpacks, belts and pouches become stiff parts on one bone. Often they need size, up and forward by hand"""
+    man, q = mannequin(), g.X
+    if g.slot == "Head":
+        head = man.V[man.part == PARTS.index("head")]
+        c, low, top = head.mean(0), head[:, 2].min(), head[:, 2].max()
+        r = np.ptp(head[:, 0]) / 2
+        inner = hollow(g, q)
+        s = r * 1.12 / inner if inner and inner > 0.12 else 2.5 * r / np.ptp(q[:, 0])
+        if re.search(r"mask|goggle|glasses|visor", g.name.lower()):                                             # worn in front of the face
+            s = min(s, 2.3 * r / np.ptp(q[:, 0]))
+            move = np.array([c[0], head[:, 1].min() - 0.012 - q[:, 1].min() * s, low + 0.5 * (top - low)])
+        else:
+            move = np.array([c[0], c[1], low + 0.62 * (top - low) - q[:, 2].min() * s])
+        bone = "Head"
+    elif g.slot == "Back":
+        s = 0.42 / max(np.ptp(q[:, 2]), 0.6)
+        back = man.V[(man.part == 0) & (np.abs(man.V[:, 2] - 1.2) < 0.12) & (np.abs(man.V[:, 0]) < 0.1)][:, 1].max()
+        move = np.array([0, back + 0.006 - q[:, 1].min() * s, 1.2])
+        bone = "Spine2"
+    else:
+        waist = man.V[(man.part == 0) & (np.abs(man.V[:, 2] - 1.02) < 0.03)]
+        inner = hollow(g, q, (0.35, 0.5, 0.65))
+        if inner and np.ptp(q[:, 1]) > 0.4:                                                                   # a belt goes all around
+            s = np.ptp(waist[:, 0]) / 2 * 1.02 / inner
+            move = np.array([0, waist[:, 1].mean(), 1.02])
+        else:
+            s = 0.16
+            move = np.array([waist[:, 0].max() - q[:, 0].min() * s, waist[:, 1].mean(), 0.96])
+        bone = "Hips"
+    g.X = q * s + move
+    g.W = np.zeros((len(g.X), len(BONES)))
+    g.W[:, BONES.index(bone)] = 1
+    g.anchor = skin_samples()[0].tree.query(g.X)[1]
+    g.fit = dict(size=round(float(s), 3), move=np.round(move, 3).tolist(), bone=bone)
+    g.notes.append("BETA: this kind of item is attached to one bone and is not fitted. Move it with size, up, forward and left.")
+
+
+def top_height(q, width=0.10):
+    c = q[np.abs(q[:, 0]) < width]
+    return np.percentile(c[:, 2], 98) if len(c) else q[:, 2].max()
+
+
+def place_upper(g):
+    man = mannequin()
+    q, qn = samples(g)
+
+    def body(arm, elbow):
+        B = Body(("torso", "armL", "armR", "legL", "legR"), arm=arm, elbow=elbow)
+        r = B.rest
+        return B, np.where((B.part == 0) & (r[:, 2] > 1.10) & (r[:, 2] < 1.40))[0]
+
+    top, wide = top_height(q), np.ptp(q[:, 0])
+    starts = []
+    for s in np.geomspace(0.42, 1.45, 14):
+        for arm in (-12, 0, 14, 30, 48, 64):
+            for dz in (0.0, 0.05, 0.10):
+                starts.append((np.log(s), 0.0, 1.42 + dz - top * s, arm, 0.0, 0.0, 0.0))
+    free = lambda x: (np.exp(x[0]) * np.exp([x[4], x[5], 0.0]), np.array([0, x[1], x[2]]), dict(arm=np.clip(x[3], -25, 75), elbow=np.clip(x[6], -30, 30)))
+    prior = lambda x, s, t: 6 * (x[4] ** 2 + x[5] ** 2) + 0.0004 * x[6] ** 2 + 40 * max(0, abs(x[1]) - 0.03) + 30 * max(0, abs(x[4]) - 0.2)
+    r = search(q, qn, body, starts, free, prior)
+    s, t, pose = free(r.x)
+    g.fit = dict(size=np.round(s, 3).tolist(), move=np.round(t, 3).tolist(), misfit=round(float(r.fun), 2), **{k: round(float(v), 1) for k, v in pose.items()})
+    g.X = g.X * s + t
+    unpose(g, ("torso", "armL", "armR", "legL", "legR"), pose)
+    return g
+
+
+def place_lower(g):
+    q, qn = samples(g)
+
+    def body(leg):
+        B = Body(("torso", "legL", "legR", "footL", "footR"), leg=leg)
+        r = B.rest
+        return B, np.where((r[:, 2] > 0.78) & (r[:, 2] < 1.02))[0]
+
+    top = top_height(q, 0.2)
+    starts = [(np.log(s), 0.0, 1.045 + dz - top * s, leg, 0.0, 0.0) for s in np.geomspace(0.35, 1.3, 20) for leg in (-3, 3, 9, 16) for dz in (-0.03, 0.02)]
+    free = lambda x: (np.exp(x[0]) * np.exp([x[4], x[5], 0.0]), np.array([0, x[1], x[2]]), dict(leg=np.clip(x[3], -8, 40)))
+    prior = lambda x, s, t: 6 * (x[4] ** 2 + x[5] ** 2) + 25 * max(0, abs(top * s[2] + t[2] - 1.05) - 0.03) + 40 * max(0, abs(x[1]) - 0.04) + 30 * max(0, abs(x[4]) - 0.2)
+    r = search(q, qn, body, starts, free, prior)
+    s, t, pose = free(r.x)
+    g.fit = dict(size=np.round(s, 3).tolist(), move=np.round(t, 3).tolist(), misfit=round(float(r.fun), 2), **{k: round(float(v), 1) for k, v in pose.items()})
+    g.X = g.X * s + t
+    unpose(g, ("torso", "legL", "legR"), pose)
+    return g
+
+
+def unpose(g, parts, pose, matrices=None, pick=None):
+    """garment and mannequin go back to the rest pose together. Every point also remembers its anchor, the spot of the skin it belongs to"""
+    pick = np.ones(len(g.X), bool) if pick is None else pick
+    B = Body(parts, matrices, **pose)
+    N = vertex_normals(g.X, g.Fw)
+    d, i = B.tree.query(g.X[pick], k=24)
+    ok = np.einsum("ijk,ik->ij", B.n[i], N[pick]) > 0.1
+    j = i[np.arange(len(i)), np.where(ok.any(1) & (d[:, 0] < 0.12), ok.argmax(1), 0)]
+    if not hasattr(g, "W"):
+        g.W, g.anchor = np.zeros((len(g.X), len(BONES))), np.zeros(len(g.X), int)
+    W = np.zeros_like(g.W)
+    W[pick] = B.W[j]
+    A = adjacency(len(g.X), g.Fw)
+    W = smooth(W, A, 12, 0.6, pick)
+    W[pick] /= np.maximum(W[pick].sum(1, keepdims=True), 1e-9)
+    M = np.einsum("vb,bij->vij", W[pick], pose_matrices(**pose) if matrices is None else matrices)
+    g.X = g.X.copy()
+    g.X[pick] = np.einsum("vij,vj->vi", np.linalg.inv(M[:, :, :3]), g.X[pick] - M[:, :, 3])
+    g.W[pick], g.anchor[pick] = W[pick], B.index[j]
+
+
+# ------------------------------------------------------------------ boots and gloves: left and right are placed one after the other
+
+def halves(g):
+    """True for every point of the left half (the wearer's left, which is on the right in a front view). A single boot or glove gets a mirrored twin"""
+    c = g.X[g.Fw].mean(1)
+    area = np.linalg.norm(face_normals(g.X, g.Fw, unit=False), axis=1)
+    n, best = 48, None
+    for angle in (0, 15, -15, 30, -30, 45, -45, 60, -60):                                                    # the line between the two may be slanted
+        u = np.array([np.cos(np.radians(angle)), np.sin(np.radians(angle)), 0])
+        x = c @ u
+        lo, hi = (g.X @ u).min(), (g.X @ u).max()
+        hist = np.bincount(np.clip(((x - lo) / (hi - lo) * n).astype(int), 0, n - 1), weights=area, minlength=n)
+        middle = np.arange(int(n * 0.3), int(n * 0.7))
+        k = middle[hist[middle].argmin()]
+        share, gap = hist[:k].sum() / hist.sum(), hist[k] / np.median(hist[hist > 0]) + 0.002 * abs(angle)
+        if 0.25 < share < 0.75 and (best is None or gap < best[0]):
+            best = gap, x > lo + (k + 0.5) / n * (hi - lo)
+    if best is not None and best[0] < 0.3:                                                                    # a pair with a gap (or a narrow bridge) between the two
+        side = best[1]
+        both = np.zeros(len(g.X), int)
+        np.bitwise_or.at(both, g.Fw.ravel(), np.repeat(np.where(side, 1, 2), 3))
+        if (both == 3).any():                                                                                 # joined in the middle: cut the bridge
+            mixed = (both[g.Fw] == 3).any(1)
+            drop_faces(g, ~mixed)
+            c, side = c[~mixed], side[~mixed]
+        left = np.zeros(len(g.X), bool)
+        left[g.Fw[side]] = True
+        return left
+    k = len(g.X)
+    mirrored = g.X * [-1, 1, 1]
+    gap = 0.75 * np.ptp(g.X[:, 0])
+    g.X = np.concatenate([g.X + [gap, 0, 0], mirrored - [gap, 0, 0]])
+    g.Fw = np.concatenate([g.Fw, g.Fw[:, ::-1] + k])
+    m = len(g.V)
+    g.V, g.UV, g.inv = np.concatenate([g.V, g.V * [-1, 1, 1]]), np.concatenate([g.UV, g.UV]), np.concatenate([g.inv, g.inv + k])
+    g.first = np.concatenate([g.first, g.first + m])
+    g.F, g.mat = np.concatenate([g.F, g.F[:, ::-1] + m]), np.concatenate([g.mat, g.mat])
+    g.notes.append("only one side found, the other one is its mirror image")
+    return np.arange(2 * k) < k
+
+
+def drop_faces(g, keep):
+    g.F, g.Fw, g.mat = g.F[keep], g.Fw[keep], g.mat[keep]
+
+
+def place_feet(g):
+    man = mannequin()
+    left = halves(g)
+    E = np.c_[np.eye(3), np.zeros(3)]
+    A = np.stack([E] * len(BONES))
+    for s in ("Left", "Right"):                                                                             # the shaft of a raw boot stands upright, so the shin does too
+        R = rot_between(man.J[s + "Leg"] - man.J[s + "Foot"], np.array([0, 0, 1.0]))
+        A[BONES.index(s + "Leg")] = A[BONES.index(s + "UpLeg")] = np.c_[R, man.J[s + "Foot"] - R @ man.J[s + "Foot"]]
+    side = {}
+    for pick, name in ((left, "Left"), (~left, "Right")):
+        keep = pick[g.Fw].all(1)
+        q, qn = samples(g, 1500, keep)
+        B = Body(("foot" + name[0], "leg" + name[0]), A)
+        B.cut(B.rest[:, 2] < 0.55)
+        foot = np.where(B.part == PARTS.index("foot" + name[0]))[0][::4]
+        z0 = q[:, 2].min()
+        base = q[q[:, 2] < z0 + 0.12 * np.ptp(q[:, 2])]
+        mid = np.r_[(base[:, :2].max(0) + base[:, :2].min(0)) / 2, z0]
+        F = g.Fw[keep]
+        side[name] = dict(pick=pick, q=q - mid, B=B, foot=foot, rays=Rays(g.X - mid, F), mid=mid, ankle=man.J[name + "Foot"], toe=man.J[name + "ToeBase"], size=np.linalg.norm(np.ptp(base[:, :2], axis=0)))
+
+    def free(x, d, size=None):
+        s = np.exp(x[0] if size is None else size[0]) * np.exp([0, 0, x[4]])
+        R = axis_angle((0, 0, 1), x[3])
+        return s, R, np.array([d["centre"][0] + x[1], d["centre"][1] + x[2], 0.001])
+
+    def cost(x, d, size=None):
+        s, R, t = free(x, d, size)
+        B = d["B"]
+        y = (d["q"] * s) @ R.T + t
+        dist, j = B.tree.query(y)
+        dist = dist * np.where(np.einsum("ij,ij->i", y - B.p[j], B.n[j]) < 0, -1, 1)
+        a = np.where(dist < GAP, np.minimum(GAP - dist, 0.05) * 3, np.minimum(dist - GAP, 0.08)).mean()
+        o, w = (B.p[d["foot"]] - t) @ R / s, B.n[d["foot"]] @ R / s                                           # is there boot in front of every spot of the foot?
+        w /= np.linalg.norm(w, axis=1, keepdims=True)
+        bare = ~np.isfinite(d["rays"].hit(o, w, 0.12 / s[0])[0])
+        turn = (x[3] + 180) % 360 - 180
+        return 100 * (a + 0.09 * bare.mean()) + 0.004 * abs(turn) + 8 * x[4] ** 2
+
+    step = np.array([0.08, 0.012, 0.02, 10.0, 0.08])
+    for d in side.values():
+        p = d["B"].p[d["B"].part >= 8][:, :2]
+        d["centre"] = (p.max(0) + p.min(0)) / 2
+        long = np.linalg.norm(np.ptp(p, axis=0))
+        starts = [np.array([np.log(long * f / d["size"]), 0, y, a, 0]) for f in (0.95, 1.1, 1.3, 1.6) for y in (-0.03, 0.02) for a in (0, 25, -25, 50, -50, 80, -80, 120, -120, 180)]
+        d["best"] = None
+        for x in sorted(starts, key=lambda x: cost(x, d))[:4]:
+            r = minimize(cost, x, args=(d,), method="Nelder-Mead", options=dict(initial_simplex=np.vstack([x] + [x + np.eye(5)[i] * step[i] for i in range(5)]), maxfev=220, xatol=1e-3, fatol=2e-3))
+            d["best"] = r if d["best"] is None or r.fun < d["best"].fun else d["best"]
+    size = np.array([np.mean([d["best"].x[0] for d in side.values()])])                                       # both boots get the same size
+    X = g.X.copy()
+    for d in side.values():
+        x = d["best"].x
+        r = minimize(cost, x, args=(d, size), method="Nelder-Mead", options=dict(initial_simplex=np.vstack([x] + [x + np.eye(5)[i] * step[i] * 0.5 for i in range(5)]), maxfev=160, xatol=1e-3, fatol=2e-3))
+        s, R, t = free(r.x, d, size)
+        X[d["pick"]] = ((g.X[d["pick"]] - d["mid"]) * s) @ R.T + t
+        d["fun"], d["turn"] = float(r.fun), float((r.x[3] + 180) % 360 - 180)
+    g.X = X
+    g.fit = dict(size=round(float(np.exp(size[0])), 3), misfit=round(float(np.mean([d["fun"] for d in side.values()])), 2), turned=[round(d["turn"]) for d in side.values()])
+    unpose(g, ("footL", "legL"), {}, A, left)
+    unpose(g, ("footR", "legR"), {}, A, ~left)
+
+
+def place_hands(g):
+    man = mannequin()
+    left = halves(g)
+    out = {}
+    X = g.X.copy()
+    for pick, side, k in ((left, "Left", 1), (~left, "Right", -1)):
+        q, qn = samples(g, 1600, pick[g.Fw].all(1))
+        B = Body(("hand" + side[0], "arm" + side[0]))
+        elbow, wrist = man.J[side + "ForeArm"], man.J[side + "Hand"]
+        ax = (wrist - elbow) / np.linalg.norm(wrist - elbow)
+        B.cut((B.rest - elbow) @ ax > 0.02)
+        hand = B.p[(B.p - wrist) @ ax > 0.0]
+        c = q.mean(0)
+        u = np.linalg.svd(q - c, full_matrices=False)[2][0]
+        u = u if u[2] < 0 else -u                                                                             # fingers of a raw glove point down
+        length = np.ptp((q - c) @ u)
+        T = cKDTree(q)
+        end = (hand - wrist) @ ax
+
+        def free(x):
+            R = Rotation_xyz(x[4:7]) @ rot_between(u, ax)
+            return np.exp(x[0]), R, wrist + x[1:4]
+
+        def cost(x):
+            s, R, t = free(x)
+            y = ((q - c) * s) @ R.T + t
+            d, j = B.tree.query(y)
+            d = d * np.where(np.einsum("ij,ij->i", y - B.p[j], B.n[j]) < 0, -1, 1)
+            a = np.where(d < GAP, np.minimum(GAP - d, 0.04) * 3, np.minimum(d - GAP, 0.08)).mean()
+            b = np.minimum(T.query((hand[::2] - t) @ R / s + c)[0] * s, 0.06).mean()
+            return 100 * (a + 0.7 * b) + 0.0006 * (x[4:7] ** 2).sum()
+
+        if k == 1:
+            starts = [np.r_[np.log(l / length), ax * m, 0, 0, z] for l in (0.22, 0.28, 0.34, 0.42) for m in (0.06, 0.0, -0.06) for z in (-60, -25, 0, 25, 60)]
+        else:                                                                                               # the right glove starts as the mirror image of the left one
+            x = out["Left"]
+            starts = [np.r_[x[0], x[1:4] * [-1, 1, 1], x[4], -x[5], -x[6]]]
+        best = None
+        for x in sorted(starts, key=cost)[:4]:
+            r = minimize(cost, x, method="Nelder-Mead", options=dict(initial_simplex=np.vstack([x] + [x + np.eye(7)[i] * [.08, .015, .015, .015, 12, 12, 12][i] for i in range(7)]), maxfev=320, xatol=1e-3, fatol=2e-3))
+            best = r if best is None or r.fun < best.fun else best
+        s, R, t = free(best.x)
+        out[side] = best.x
+        X[pick] = ((g.X[pick] - c) * s) @ R.T + t
+        g.fit = getattr(g, "fit", {}) | {side: dict(size=round(float(s), 3), misfit=round(float(best.fun), 2))}
+    g.X = X
+    unpose(g, ("handL", "armL"), {}, np.stack([np.c_[np.eye(3), np.zeros(3)]] * len(BONES)), left)
+    unpose(g, ("handR", "armR"), {}, np.stack([np.c_[np.eye(3), np.zeros(3)]] * len(BONES)), ~left)
+
+
+def Rotation_xyz(a):
+    return axis_angle((0, 0, 1), a[2]) @ axis_angle((0, 1, 0), a[1]) @ axis_angle((1, 0, 0), a[0])
+
+
+# ------------------------------------------------------------------ wishes of the user (onecoat.json)
+
+def adjust(g, wish):
+    """size (1.05 = 5 % larger, or [width, depth, height]), up, forward, left (millimetres), on top of the automatic placement"""
+    size = np.broadcast_to(np.asarray(wish.get("size", 1.0), float), 3)
+    move = np.array([wish.get("left", 0), -wish.get("forward", 0), wish.get("up", 0)], float) / 1000
+    if (size == 1).all() and not move.any():
+        return g
+    man, E = mannequin(), np.stack([np.c_[np.eye(3), np.zeros(3)]] * len(BONES))
+    if g.slot in BETA:
+        c = (g.X.max(0) + g.X.min(0)) / 2
+        g.X = c + (g.X - c) * size + move
+    elif g.slot in ("Feet", "Hands"):
+        for s, k in (("Left", 1), ("Right", -1)):
+            pick = g.X[:, 0] * k > 0
+            c = man.J[s + ("Foot" if g.slot == "Feet" else "Hand")] * ([1, 1, 0] if g.slot == "Feet" else [1, 1, 1])
+            g.X[pick] = c + (g.X[pick] - c) * size + move * [k, 1, 1]
+            unpose(g, (("foot" if g.slot == "Feet" else "hand") + s[0], ("leg" if g.slot == "Feet" else "arm") + s[0]), {}, E, pick)
+    else:
+        c = np.array([0, 0, 1.44]) if g.slot == "Upper" else np.array([0, 0, 1.05])                           # the neck and the waist stay where they are
+        g.X = c + (g.X - c) * size + move
+        unpose(g, ("torso", "armL", "armR", "legL", "legR") if g.slot == "Upper" else ("torso", "legL", "legR"), {}, E)
+    return g
