@@ -65,18 +65,24 @@ def load(path, slot=None, turn=0):
 
 # ------------------------------------------------------------------ the mannequin takes the pose of the garment
 
-def pose_matrices(arm=0.0, elbow=0.0, leg=0.0, forward=0.0):
-    """degrees: arm = lifted sideways, elbow = forearm lifted further, leg = legs apart, forward = arms to the front"""
+def pose_matrices(arm=0.0, elbow=0.0, leg=0.0, forward=0.0, follow=None):
+    """degrees: arm = lifted sideways, elbow = forearm lifted further, leg = legs apart, forward = arms to the front.
+    follow = for the left and the right arm: how upper arm and forearm turn on top of that, to lie in the middle of a sleeve (axis times degrees, three numbers each)"""
     man, E = mannequin(), np.eye(3)
     A = {b: np.c_[E, np.zeros(3)] for b in BONES}
-    for s, k in (("Left", -1), ("Right", 1)):
+    for i, (s, k) in enumerate((("Left", -1), ("Right", 1))):
         turn = lambda R, p: np.c_[R, p - R @ p]
         join = lambda a, b: np.c_[a[:, :3] @ b[:, :3], a[:, :3] @ b[:, 3] + a[:, 3]]
         a = turn(axis_angle((1, 0, 0), -forward) @ axis_angle((0, 1, 0), k * arm), man.J[s + "Arm"])
         half = turn(axis_angle((0, 1, 0), k * max(arm - 20, 0) * 0.25), man.J[s + "Shoulder"])
-        A[s + "Shoulder"] = half
-        A[s + "Arm"] = a = join(half, a) if arm > 20 else a
-        A[s + "ForeArm"] = A[s + "Hand"] = join(a, turn(axis_angle((0, 1, 0), k * elbow), man.J[s + "ForeArm"]))
+        a = join(half, a) if arm > 20 else a
+        fore = join(a, turn(axis_angle((0, 1, 0), k * elbow), man.J[s + "ForeArm"]))
+        for v, b in ((follow[i][:3], "Arm"), (follow[i][3:], "ForeArm")) if follow else ():
+            if np.linalg.norm(v) > 0:
+                more = turn(axis_angle(v, np.linalg.norm(v)), fore[:, :3] @ man.J[s + b] + fore[:, 3] if b == "ForeArm" else a[:, :3] @ man.J[s + b] + a[:, 3])
+                a, fore = join(more, a) if b == "Arm" else a, join(more, fore)
+        A[s + "Shoulder"], A[s + "Arm"] = half, a
+        A[s + "ForeArm"] = A[s + "Hand"] = fore
         A[s + "UpLeg"] = A[s + "Leg"] = A[s + "Foot"] = A[s + "ToeBase"] = turn(axis_angle((0, 1, 0), k * leg), man.J[s + "UpLeg"])
     return np.stack([A[b] for b in BONES])
 
@@ -266,10 +272,72 @@ def place_upper(g):
     lean = lambda x: 0.00025 * max(0, x[3] - 5) ** 2                                                        # arms that hang down are more likely than lifted ones: they must not go through wide shoulder plates
     r = search(q, qn, body, starts, free, prior, lean)
     s, t, pose = free(r.x)
-    g.fit = dict(size=np.round(s, 3).tolist(), move=np.round(t, 3).tolist(), misfit=round(float(r.fun), 2), **{k: round(float(v), 1) for k, v in pose.items()})
     g.X = g.X * s + t
+    pose = {k: float(v) for k, v in pose.items()}
+    pose |= into_sleeves(g, pose)
+    g.fit = dict(size=np.round(s, 3).tolist(), move=np.round(t, 3).tolist(), misfit=round(float(r.fun), 2), **{k: np.round(v, 1).tolist() for k, v in pose.items()})
     unpose(g, ("torso", "armL", "armR", "legL", "legR"), pose)
     return g
+
+
+def middle_line(rays, p, u, step=0.012, reach=0.11, count=24):
+    """follows a sleeve from the spot p in the direction u: the middles of the rings of cloth, until there is no closed ring any more"""
+    line = []
+    while len(line) < 80:
+        x = np.cross(u, [0.3, 0.5, 0.8])
+        x /= np.linalg.norm(x)
+        w = np.linspace(0, 2 * np.pi, count, endpoint=False)
+        d = np.cos(w)[:, None] * x + np.sin(w)[:, None] * np.cross(u, x)
+        t = rays.hit(np.repeat(p[None], count, 0), d, reach)[0]
+        ok = np.isfinite(t)
+        if ok.mean() < 0.8:
+            break
+        line.append(p + (d * np.where(ok, t, np.median(t[ok]))[:, None]).mean(0))
+        if len(line) > 4:
+            way = line[-1] - line[-5]
+            u = u * 0.6 + way / np.linalg.norm(way) * 0.4
+            u /= np.linalg.norm(u)
+        p = line[-1] + u * step
+    return np.array(line).reshape(-1, 3)
+
+
+def into_sleeves(g, pose, off=0.012):
+    """Meshy often bends sleeves as if the arms were relaxed, and left and right differ. Each arm then follows the middle of its sleeve down to the cuff.
+    Arms that already lie in the middle, and garments without sleeves over the elbow, stay as they are"""
+    man, rays = mannequin(), Rays(g.X, g.Fw)
+    follow, unit = np.zeros((2, 6)), lambda v: v / np.linalg.norm(v)
+
+    def toward(a, b):
+        """the turn that takes the direction a to the direction b (axis times degrees)"""
+        axis = np.cross(unit(a), unit(b))
+        return unit(axis) * np.degrees(np.arccos(np.clip(unit(a) @ unit(b), -1, 1))) if np.linalg.norm(axis) > 1e-6 else np.zeros(3)
+
+    for i, side in enumerate(("Left", "Right")):
+        def joints():
+            A = pose_matrices(**pose, follow=follow.tolist())
+            return [A[BONES.index(side + b)][:, :3] @ man.J[side + b] + A[BONES.index(side + b)][:, 3] for b in ("Arm", "ForeArm", "Hand")]
+
+        a, b, c = joints()
+        for u in (0.45, 0.6, 0.75, 0.9):
+            line = middle_line(rays, a + u * (b - a), unit(b - a))
+            if len(line) > 5:
+                break
+        else:
+            continue
+        far = np.linalg.norm(line - a, axis=1)
+        long = np.linalg.norm(b - a)
+        if far.max() > long * 0.95:                                                                           # the sleeve reaches the elbow: is the elbow in its middle?
+            at = line[np.abs(far - long).argmin()]
+            if off < np.linalg.norm(at - b) < 0.12:
+                follow[i, :3] = toward(b - a, at - a)
+                a, b, c = joints()
+        end = line[-3:].mean(0)
+        if (end - b) @ unit(line[-1] - line[-5]) > 0.06:                                                      # and it goes on over the forearm: does the arm come out in the middle of the cuff?
+            miss = np.linalg.norm(np.cross(end - b, unit(c - b)))
+            turn = toward(c - b, end - b)
+            if miss > off and np.linalg.norm(turn) < 110:
+                follow[i, 3:] = turn
+    return dict(follow=np.round(follow, 1).tolist()) if follow.any() else {}
 
 
 def place_lower(g):
