@@ -227,7 +227,6 @@ def under(h, garments, fits, skin, pairs):
     """{(inner, outer): triangles of the inner garment to leave out}, because the outer one covers them or because they would come through it"""
     man, out = mannequin(), {}
     S = skin_samples()[0]
-    area = np.linalg.norm(face_normals(h.V, h.F, unit=False), axis=1)
     centre = cKDTree(h.V[h.F].mean(1))
     spot, at = {}, {}
     for n in {n for p in pairs for n in p}:
@@ -252,7 +251,7 @@ def under(h, garments, fits, skin, pairs):
         if garments[top].slot in ("Feet", "Hands"):
             deep = closed(bulk(garments[top]) > 0, margin=0.03 if into else 0.012)[g.anchor[g.Fw]].all(1)
             hide = deep if into else deep | hide                                                              # what is tucked in may be seen a few centimetres deep
-        if hide.any() and area[skin[low] & skin[top]].sum() + outside.sum() > 0:
+        if hide.any() or np.isfinite(cKDTree(X).query(f.X, distance_upper_bound=0.04 * h.size)[0]).any():      # two garments that come close to each other are checked, also when nothing has to be hidden
             out[low, top] = hide
     return out
 

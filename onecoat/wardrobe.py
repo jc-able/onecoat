@@ -360,7 +360,9 @@ def build(project, out=None, log=print, only=None):
         good_h, good_c = {n: f for n, f in heroes.items() if n in result["heroes"]}, {n: f for n, f in clothes.items() if n in result["clothes"]}
         if not good_h or not good_c:
             raise glb.ModelError("Nothing left to build, see the messages above.")
-        prepare(out, p)
+        kept = prepare(out, p)
+        if kept:
+            log(f"  kept as they are, because you changed them: {', '.join(kept)}. For the newest version delete them and build again")
         for n, f in good_c.items():
             textures(out, n, make_garment(p, n, f, go.get(n, {}))[0].materials)
         for n, f in good_h.items():
@@ -408,12 +410,12 @@ def label(name, slot):
 
 def prepare(out, project):
     """The Godot side. A new folder becomes a complete little game. In a Godot project of your own only the wardrobe and the hero script are added.
-    Files you changed yourself are never overwritten"""
+    Files you changed yourself are never overwritten. Gives the names of scripts that were kept although there is a newer version"""
     out.mkdir(parents=True, exist_ok=True)
     note = out / ".onecoat_files.json"
-    known = json.loads(note.read_text("utf-8")) if note.exists() else None
-    foreign = known is None and (out / "project.godot").exists()
-    known, template = known or {}, HERE / "godot"
+    known = json.loads(note.read_text("utf-8")) if note.exists() else {}
+    foreign = known.get("only_wardrobe", not known and (out / "project.godot").exists())
+    template, kept = HERE / "godot", []
     code = lambda f: hashlib.sha1(f.read_bytes()).hexdigest()
     for f in sorted(template.rglob("*")):
         name = f.relative_to(template).as_posix()
@@ -423,12 +425,17 @@ def prepare(out, project):
         if not to.exists() or known.get(name) == code(to):
             to.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(f, to)
-            known[name] = code(to)
-    if not foreign:
-        note.write_text(json.dumps(known, indent=1), "utf-8")
+        elif code(to) != code(f):
+            if name.endswith((".gd", ".tscn")):
+                kept.append(name)
+            continue
+        known[name] = code(to)
+    if foreign:
+        known["only_wardrobe"] = True
+    note.write_text(json.dumps(known, indent=1), "utf-8")
     shutil.rmtree(out / "wardrobe", ignore_errors=True)
     (out / "wardrobe").mkdir()
     keep = Path(project) / ".onecoat"                                                                         # lets the button in the Godot editor find this program again
     keep.mkdir(exist_ok=True)
     (keep / "command.json").write_text(json.dumps(dict(python=sys.executable, project=str(project), game=str(out))), "utf-8")
-    return foreign
+    return kept

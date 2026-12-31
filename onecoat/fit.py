@@ -434,7 +434,7 @@ def patch(g, largest=0.045):
     g.mat = np.concatenate([g.mat, mat])
     g.W = np.concatenate([g.W, man.W[u]])
     g.anchor = np.concatenate([g.anchor, skin_samples()[0].tree.query(man.V[u])[1]])
-    g.notes.append(f"{g.patched} open spot(s) in the cloth were closed. If they belong to the design, set \"patch\": false.")
+    g.notes.append(f"{g.patched} open spot(s) in the cloth were closed. If they belong to the design: {{adjust}} --no-patch --build")
 
 
 def reach(g):
@@ -710,6 +710,34 @@ def below_bone(S, k):
     return out
 
 
+def lift(g, X, S, clear, extra):
+    """makes room for what is worn below: the lowest layer says how far, and everything above the same spot of skin moves along, so plates and straps stay in front of their lining"""
+    extra = np.broadcast_to(extra, len(X))
+    if extra.max() <= 0:
+        return X
+    s, N, _ = S.signed(X)
+    far = np.zeros(len(skin_samples()[0].p))
+    np.maximum.at(far, g.anchor, np.clip(clear + extra - s, 0, extra) * g.free)
+    i, near = beside()
+    far = np.where(near, far[i], 0).max(1)
+    for _ in range(6):
+        far = (far[i] * near).sum(1) / near.sum(1)
+    return X + N * far[g.anchor][:, None]
+
+
+_beside = None
+
+
+def beside():
+    """the neighbours of every spot of the skin of the mannequin"""
+    global _beside
+    if _beside is None:
+        S = skin_samples()[0]
+        d, i = cKDTree(S.p).query(S.p, k=14, workers=-1)
+        _beside = i, (d < 0.026) & (np.einsum("ijk,ik->ij", S.n[i], S.n) > 0.2)
+    return _beside
+
+
 def carry(g, h, extra=0.0):
     """mannequin -> hero: the bones bring the garment into the pose of the hero, the map adds the shape of the body"""
     man = mannequin()
@@ -730,6 +758,7 @@ def carry(g, h, extra=0.0):
         f.JW = np.eye(4)[np.zeros(len(g.X), int)]
         return f
     f.X = base + g.cloth.drape(at(h.T - h.base))
+    f.X = lift(g, f.X, solid(h, g.slot), g.clear * h.size, extra)
     f.X = push_out(f.X, g.Fw, solid(h, g.slot), g.clear * h.size + extra, g.links, active=g.free)
     W = np.maximum(g.cloth.drape(at(h.TW)), 0)
     if g.slot == "Upper":                                                                                     # a bulky collar lies on the shoulders and follows the chest, not the head

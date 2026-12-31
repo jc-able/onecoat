@@ -7,7 +7,7 @@
 | `wardrobe/` | made by `onecoat build`, **replaced by every build**, never edit it by hand |
 | `wardrobe/wardrobe.json` | all heroes, clothes, animations, and what has to be hidden below what |
 | `onecoat_hero.gd` | the hero that can change clothes, the only script another game needs |
-| `app/` | dressing room, playground, a character that walks and runs. Free to change: files the person changed are never overwritten |
+| `app/` | dressing room, playground, a character that walks and runs. Free to change: files the person changed are never overwritten, the build names them |
 | `addons/onecoat/` | the panel **OneCoat** in the editor: fit all clothes again, open the report and the folders |
 
 ## Clothes in another Godot game
