@@ -10,6 +10,7 @@ extends Node
 ##   --angle=30       degrees around the hero: 0 front, 90 the hero's left side, 180 back
 ##   --zoom=1.0       1 = whole body, 2 = twice as close
 ##   --look=0.5       height to look at: 0 feet, 1 top of the head
+##   --side=0.2       camera further to the right, as a part of the body height, for example to look at a hand
 ##   --pitch=5        degrees, camera looks down
 ##   --size=900x1100  pixels
 ##   --view=hero      or "room" (the dressing room with all buttons)
@@ -20,7 +21,7 @@ extends Node
 
 const Session := preload("res://app/session.gd")
 
-const OPTIONS := ["shot", "shots", "out", "hero", "wear", "anim", "time", "angle", "zoom", "look", "pitch", "size", "view"]
+const OPTIONS := ["shot", "shots", "out", "hero", "wear", "anim", "time", "angle", "zoom", "look", "side", "pitch", "size", "view"]
 
 var _jobs: Array = []
 var _problem := ""
@@ -100,7 +101,10 @@ func _take(job: Dictionary) -> String:
 	for item: Variant in wear:
 		var slot := OneCoatHero.slot_of(str(item).strip_edges())
 		if slot == "":
-			return "there is no item '%s'" % item
+			var names := PackedStringArray()
+			for entry: Dictionary in OneCoatHero.catalog().get("items", []):
+				names.append(entry.name)
+			return "there is no item '%s'. Items: %s" % [item, ", ".join(names)]
 		outfit[slot] = str(item).strip_edges()
 	var size := Vector2i(900, 1100)
 	var size_text: Variant = job.get("size", "")
@@ -155,7 +159,7 @@ func _take(job: Dictionary) -> String:
 	if view != "play":
 		var target: Node3D = _studio if view == "hero" else hero.get_parent().get_parent()
 		if view == "hero":
-			target.frame(float(job.get("angle", 0)), float(job.get("zoom", 1)), float(job.get("look", 0.5)), Vector2(0.06, 0.12), float(job.get("pitch", 5)))
+			target.frame(float(job.get("angle", 0)), float(job.get("zoom", 1)), float(job.get("look", 0.5)), Vector2(0.06, 0.12), float(job.get("pitch", 5)), float(job.get("side", 0)))
 		else:
 			var room := target.get_parent()
 			room.angle = float(job.get("angle", -22))

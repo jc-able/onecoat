@@ -37,4 +37,4 @@ hero.play("walking")
 onecoat look my_game --hero Mia --wear Upper_Red_Coat,Lower_Jeans --anim running --time 0.3 --angle 30 --zoom 1.5 --height 0.6 --size 900x1200 -o look.png
 ```
 
-`--angle` 0 is the front, 90 the side, 180 the back. `--height` is where the camera looks: 0 the feet, 1 the top of the head. A window opens for a moment. This needs a screen, on a computer without one use the pictures of the report.
+`--angle` 0 is the front, 90 the hero's left side, 180 the back, `all` puts all four sides into one picture. `--hero all` makes a row for every hero, `--close` aims at the first garment, `--side 0.2` moves the camera to the right. `--height` is where the camera looks: 0 the feet, 1 the top of the head. A window opens for a moment. This needs a screen, on a computer without one use the pictures of the report.

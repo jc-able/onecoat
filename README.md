@@ -125,7 +125,8 @@ The video about the method behind it: "One Coat, Eight Heroes".
 | `onecoat build my_game` | fit everything, write the game and the report |
 | `onecoat play my_game` | open the game (`--editor` opens the Godot editor) |
 | `onecoat adjust my_game <garment> ...` | change how one garment sits |
-| `onecoat look my_game --hero Mia ...` | take a picture in the game |
+| `onecoat look my_game --hero all --wear Upper_Red_Coat --close --angle all` | see a garment on every hero from four sides, in one picture |
+| `onecoat look --model coat.glb` | see a downloaded model from four sides |
 
 Use the clothes in your own Godot game: [references/godot.md](skills/onecoat/references/godot.md).
 

@@ -155,7 +155,7 @@ def open_lids(g):
         if shoes:                                                                                             # trousers with shoes on: a sole is no lid
             near &= c[:, 2] > man.J["LeftFoot"][2] + 0.04
         across = best / np.maximum(radius, 1e-6)                                                              # 0 = at the bone, 1 = at the skin
-        ok = near & (face > 0.45) & (sd < 0.02)
+        ok = near & (face > (0.72 if name == "waist" and getattr(g, "skirt", False) else 0.45)) & (sd < 0.02)   # the cloth of a wide skirt itself faces upwards a little
         soft = np.einsum("ij,ij->i", n[pairs[:, 0]], n[pairs[:, 1]]) > np.cos(np.radians(40))
         core = near & inside & (face > 0.5) & (across < 0.55)                                                 # a lid crosses the middle of the body, a fold of cloth does not
         lab = pieces(c, pairs, middle, ok, soft, core)
@@ -586,6 +586,21 @@ class Cloth:
         return self.lu.solve(self.trust[:, None] * wish)
 
 
+def depth(S, X):
+    """distance to the skin (minus = below it) and the direction outwards. Next to a sharp edge the closest spot can lie on the underside of a hem: whoever sees the front of the skin on the way there is outside"""
+    s, N, q = S.signed(X)
+    i = np.where(s < -0.006)[0]
+    if len(i) and hasattr(S, "body"):
+        rays, n = S.body
+        d = S.p[q[i]] - X[i]
+        d /= np.maximum(np.linalg.norm(d, axis=1, keepdims=True), 1e-9)
+        t, k = rays.hit(X[i], d)
+        out = i[np.isfinite(t) & (np.einsum("ij,ij->i", n[k], d) < -0.05)]
+        s = s.copy()
+        s[out] *= -1
+    return s, N
+
+
 def push_out(X, F, S, clear, links=None, rounds=4, soft=1.5, hold=0.03, active=True, most=0.07):
     """moves cloth that is too close to the skin outwards; the cloth around it follows softly, so folds and plates keep their shape"""
     clear = np.broadcast_to(clear, len(X)).astype(float)
@@ -594,15 +609,37 @@ def push_out(X, F, S, clear, links=None, rounds=4, soft=1.5, hold=0.03, active=T
     n = len(X)
     everyone = np.arange(n)
     for r in range(rounds):
-        s, N, _ = S.signed(X)
+        s, N = depth(S, X)
         need = np.where(active & (clear - s < most), clear - s, 0)                                             # deeper than that is no cloth below the skin, but a wrong side
         i = np.where(need > 1e-5)[0]
         if not len(i):
             break
         X = X + solve(K, n, [(i, np.full(len(i), 1.0), N[i] * need[i, None]), (everyone, np.full(n, hold * (1 if r else 0.3)), np.zeros((n, 3)))])
-    s, N, _ = S.signed(X)
+    s, N = depth(S, X)
     need = np.where(active & (clear - s < most), np.maximum(clear * 0.6 - s, 0), 0)
-    return X + N * need[:, None]
+    return over_edges(X + N * need[:, None], F, S, clear, K, active)
+
+
+def over_edges(X, F, S, clear, K, active, rounds=3, most=0.022):
+    """every point of the cloth is outside now, but between two points it can still cut through a sharp edge of the body, for example the hem of the underwear. There the whole triangle moves out"""
+    n, air = len(X), 0.5 * float(np.median(clear))
+    for _ in range(rounds):
+        t, k = Rays(X, F).hit(S.p, -S.n, most)[:2]                                                            # from the skin inwards: cloth down there is below the skin
+        i = np.where(np.isfinite(t))[0]
+        i = i[np.einsum("ij,ij->i", face_normals(X, F)[k[i]], S.n[i]) > 0.5]
+        if not len(i):
+            break
+        need, way = np.zeros(n), np.zeros((n, 3))
+        P = F[k[i]].ravel()
+        np.maximum.at(need, P, np.repeat(t[i] + air, 3))
+        np.add.at(way, P, np.repeat(S.n[i], 3, 0))
+        need *= active
+        j = np.where(need > 0)[0]
+        if not len(j):
+            break
+        way = way[j] / np.maximum(np.linalg.norm(way[j], axis=1, keepdims=True), 1e-9)
+        X = X + solve(K, n, [(j, np.full(len(j), 1.0), way * need[j, None]), (np.arange(n), np.full(n, 0.03), np.zeros((n, 3)))])
+    return X
 
 
 def covered(g, names):
@@ -688,6 +725,14 @@ class Fit:
 AWAY = dict(Upper=("Head",), Lower=("Head", "Arm", "ForeArm", "Hand"), Feet=("Head", "Arm", "ForeArm", "Hand", "Spine", "Hips"), Hands=("Head", "Leg", "UpLeg", "Foot", "Spine", "Hips"))
 
 
+def scraps(X, F, small=0.0015):
+    """tiny loose pieces that float around the body in many generated models"""
+    e = edges(F)
+    lab = connected_components(sp.coo_matrix((np.ones(len(e)), (e[:, 0], e[:, 1])), shape=(len(X),) * 2), directed=False)[1][F[:, 0]]
+    area = np.bincount(lab, weights=np.linalg.norm(face_normals(X, F, unit=False), axis=1))
+    return area[lab] < small * area.sum()
+
+
 def solid(h, slot):
     """the part of the hero this garment must stay outside of: a collar ignores hair and beard, a skirt ignores the hands"""
     man = mannequin()
@@ -697,7 +742,9 @@ def solid(h, slot):
     if slot not in h.surface:
         off = [i for i, b in enumerate(BONES) if any(b.endswith(w) if w != "Spine" else b.startswith(w) for w in AWAY.get(slot, ()))]
         off += [i for i, b in enumerate(BONES) if slot == "Feet" and b.endswith("UpLeg")]
-        h.surface[slot] = Surface(h.Vw, h.Fgood, 120000, keep=~(np.isin(h.near, off) | np.isin(h.own, off))[h.Fgood].any(1))
+        keep = ~(np.isin(h.near, off) | np.isin(h.own, off))[h.Fgood].any(1) & ~scraps(h.Vw, h.Fgood)
+        S = h.surface[slot] = Surface(h.Vw, h.Fgood, 120000, keep=keep)
+        S.body = Rays(h.Vw, h.Fgood[keep]), face_normals(h.Vw, h.Fgood[keep])
     return h.surface[slot]
 
 

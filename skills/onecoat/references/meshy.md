@@ -72,7 +72,7 @@ Meshy does not know that a garment will be worn. The prompt has to say that it i
 | Upper | A single **[red winter coat with a fur collar]**, one garment only, empty and hollow as if worn by an invisible person, sleeves hanging down slightly away from the sides, complete front and back, no person, no mannequin, no hanger, no trousers, **[style]** |
 | Lower | A single pair of **[blue canvas trousers with side laces]**, one garment only, empty, standing upright with the legs slightly apart, complete front and back, no shoes, no person, no mannequin, **[style]** |
 | Feet | One pair of **[fur-lined leather boots]**, left and right next to each other, standing on the ground, toes to the front, empty, no legs, no person, **[style]** |
-| Hands | One pair of **[brown leather gloves]**, left and right next to each other, fingers slightly apart, empty, no arms, no person, **[style]** |
+| Hands | One pair of **[brown leather gloves]**, left and right next to each other, each with four fingers and one thumb, fingers slightly apart, empty, no arms, no person, **[style]** |
 
 These sentences are starting points. Look at the preview before you pay for colours or a second try.
 

@@ -176,6 +176,29 @@ def place(g, log=print):
     return g
 
 
+def sideways(g):
+    """tops and trousers are wider than deep. If not, the model looks to the side"""
+    wide, deep = np.ptp(g.V[:, 0]), np.ptp(g.V[:, 1])
+    return g.slot in ("Upper", "Lower") and wide < (0.92 if g.slot == "Upper" else 0.8) * deep
+
+
+def ready(path, name, slot=None, turn=None):
+    """reads a garment and puts it on the mannequin. turn=None: a model that looks to the side is turned to the front"""
+    def one(turn):
+        g = load(path, slot, turn)
+        g.name = name
+        return place(g)
+    g = load(path, slot, turn or 0)
+    g.name = name
+    if turn is not None or not sideways(g):
+        place(g)
+    else:
+        t, g = min(((t, one(t)) for t in (-90, 90)), key=lambda x: x[1].fit["misfit"])
+        g.fit["to_front"] = t
+        g.notes.append(f"the model looks to the side, so it was turned by {t} degrees. If it is worn back to front now: {{adjust}} --turn {-t} --build")
+    return g
+
+
 def hollow(g, q, up=(0.25, 0.4, 0.55)):
     """inner radius of a hat or a belt: from the middle axis outwards to the first surface. None if there is no hollow"""
     R, out = Rays(g.X, g.Fw), []
@@ -370,6 +393,28 @@ def into_sleeves(g, pose, off=0.012):
     return dict(follow=np.round(follow, 1).tolist()) if follow.any() else {}, lines
 
 
+def waist(q, s, t, bins=12):
+    """how wide the upper edge of trousers or a skirt is, compared with the body there (1 = it lies on the skin all around)"""
+    y, S = q * s + t, skin_samples()[0].p
+    top = np.percentile(y[:, 2], 99.7)
+    out = []
+    for p in (y[y[:, 2] > top - 0.02], S[(np.abs(S[:, 2] - top + 0.01) < 0.025) & (skin_samples()[2] == 0)]):
+        a, r = ((np.arctan2(p[:, 1], p[:, 0]) + np.pi) / (2 * np.pi) * (bins - 1e-6)).astype(int), np.hypot(p[:, 0], p[:, 1])
+        far = np.zeros(bins)
+        np.maximum.at(far, a, r)
+        out.append(far)
+    k = (out[0] > 0) & (out[1] > 0)
+    return float(np.sort(out[0][k] / out[1][k])[: bins // 4].mean()) if k.sum() > bins / 2 else 1.0
+
+
+def one_ring(F, X, z=0.70):
+    """a skirt: below the crotch the cloth runs once around both legs. Trousers have a gap there, open to the front and to the back"""
+    z = max(z, X[:, 2].min() + 0.04)
+    w = np.linspace(0, 2 * np.pi, 32, endpoint=False)
+    t = Rays(X, F).hit(np.repeat([[0.0, 0.0, z]], 32, 0), np.stack([np.cos(w), np.sin(w), 0 * w], 1), 0.6)[0]
+    return bool(np.isfinite(t).mean() > 0.85 and np.median(t[np.isfinite(t)]) > 0.1)
+
+
 def place_lower(g):
     q, qn = samples(g)
 
@@ -383,8 +428,17 @@ def place_lower(g):
     free = lambda x: (np.exp(x[0]) * np.exp([x[4], x[5], 0.0]), np.array([0, x[1], x[2]]), dict(leg=np.clip(x[3], -8, 40)))
     prior = lambda x, s, t: 6 * (x[4] ** 2 + x[5] ** 2) + 25 * max(0, abs(top * s[2] + t[2] - 1.05) - 0.03) + 40 * max(0, abs(x[1]) - 0.04) + 30 * max(0, abs(x[4]) - 0.2)
     r = search(q, qn, body, starts, free, prior)
+    edge = np.concatenate([q, g.X])
+    edge = edge[edge[:, 2] > edge[:, 2].max() - 0.25 * np.ptp(edge[:, 2])]
     s, t, pose = free(r.x)
-    g.fit = dict(size=np.round(s, 3).tolist(), move=np.round(t, 3).tolist(), misfit=round(float(r.fun), 2), **{k: round(float(v), 1) for k, v in pose.items()})
+    g.skirt = skirt = one_ring(g.Fw, g.X * s + t)
+    if waist(edge, s, t) < 0.9 or skirt and pose["leg"] > 5:                                                  # a wide skirt fits better the smaller it is and the wider the legs stand, until nobody gets into it
+        most = 4 if skirt else 40
+        free = lambda x: (np.exp(x[0]) * np.exp([x[4], x[5], 0.0]), np.array([0, x[1], x[2]]), dict(leg=np.clip(x[3], -8, most)))
+        starts = [x for x in starts if x[3] <= most]
+        r = search(q, qn, body, starts, free, lambda x, s, t: prior(x, s, t) + 40 * max(0, 1.0 - waist(edge, s, t)) + 8 * max(0, waist(edge, s, t) - 1.2))
+    s, t, pose = free(r.x)
+    g.fit = dict(size=np.round(s, 3).tolist(), move=np.round(t, 3).tolist(), misfit=round(float(r.fun), 2), waist=round(waist(edge, s, t), 2), **{k: round(float(v), 1) for k, v in pose.items()})
     g.X = g.X * s + t
     unpose(g, ("torso", "legL", "legR"), pose)
     return g

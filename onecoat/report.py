@@ -53,6 +53,13 @@ def places(r):
             text, change, options = f"{a} comes through {b} a little.", b, bigger(wish[b], 1.05) if slot[b] in ("Feet", "Hands") else looser(wish[b], 8)
         todo.append(dict(rating=c["rating"], item=a, **(dict(together_with=b) if b else {}), clipping_percent=round(much, 2), worst_hero=hero, heroes=[h for _, h, _ in sorted(found, key=lambda t: -t[0])], what=text,
                          try_first=f'onecoat adjust "{r["project"]}" {change} {options} --build', picture=f"pictures/{hero}__{a}" + (f"__{b}" if b else "") + ".jpg"))
+    for n, c in r["clothes"].items():
+        t = c.get("fit", {}).get("to_front")
+        if t and any(n in x.get("checks", {}) for x in r["heroes"].values()):
+            hero, worst = max(((h, x["checks"][n]["pierced"] + x["checks"][n]["holes"]) for h, x in r["heroes"].items() if n in x.get("checks", {})), key=lambda y: y[1])
+            todo = [d for d in todo if d["item"] != n or "together_with" in d]
+            todo.append(dict(rating="yellow", item=n, clipping_percent=round(worst, 2), worst_hero=hero, heroes=list(r["heroes"]), what=f"The model looked to the side, so the program turned it by {t} degrees. Look at the picture: is it worn back to front?",
+                             try_first=f'onecoat adjust "{r["project"]}" {n} --turn {-t} --build', picture=f"pictures/{hero}__{n}.jpg"))
     return sorted(todo, key=lambda d: (-ORDER.index(d["rating"]), -d["clipping_percent"]))
 
 
@@ -64,7 +71,7 @@ def write(folder, r):
     for n, c in r["clothes"].items():
         c["notes"] = [t.replace("{adjust}", f'onecoat adjust "{r["project"]}" {n}') for t in c.get("notes", [])]
     count = lambda found, names: {k: sum(c["rating"] == k for c in found) for k in names}
-    small = dict(summary=dict(garments=count([c for h in heroes for c in r["heroes"][h["name"]]["checks"].values()], ORDER), pairs=count([q for h in heroes for q in r["heroes"][h["name"]]["pairs"]], ("green", "yellow", "red"))), to_do=todo, not_used=r["problems"],
+    small = dict(summary=dict(garments=count([c for h in heroes for c in r["heroes"][h["name"]]["checks"].values()], ORDER), pairs=count([q for h in heroes for q in r["heroes"][h["name"]]["pairs"]], ("green", "yellow", "red"))), to_do=todo, changed_since_last_build=r.get("changed", []), not_used=r["problems"],
                  heroes={h["name"]: dict(height=r["heroes"][h["name"]]["height"], notes=r["heroes"][h["name"]].get("notes", []), animations=r["heroes"][h["name"]]["clips"], clothes=r["heroes"][h["name"]]["checks"], pairs=r["heroes"][h["name"]]["pairs"]) for h in heroes},
                  clothes={n: {k: v for k, v in c.items() if k in ("slot", "fit", "notes", "triangles", "wish")} for n, c in r["clothes"].items()})
     (folder / "report.json").write_text(json.dumps(small, indent=1), "utf-8")

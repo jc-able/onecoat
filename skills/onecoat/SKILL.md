@@ -44,9 +44,9 @@ Read [references/meshy.md](references/meshy.md) before you generate anything. It
 | **Hero** | one human-shaped figure, whole body, A-pose or T-pose, arms clear of the body, barefoot, in plain tight underwear, short or tied hair | clothes sit on top of other clothes, arms stick to the coat |
 | | rigged by Meshy, GLB, with skin | the program refuses the file and says so |
 | **Garment** | **one garment per model**, empty, no person, no mannequin, complete at the back | parts in the wrong place, holes |
-| | 5,000 to 15,000 triangles | fewer: too coarse to bend. More: simplified by the program (clothes to 12,000, heroes to 35,000) |
-| **Trousers** | without shoes | shoes cannot be swapped |
-| **Boots, gloves** | one pair in one model | the program mirrors a single one |
+| | 5,000 to 15,000 triangles | fewer: too coarse to bend. More: simplified by the program (clothes to 12,000, heroes to 35,000). The report can show more than that, because cloth gets finer triangles where it bends |
+| **Trousers** | without shoes | the built-in shoes can stick out of the boots |
+| **Boots, gloves** | one pair in one model, boots without open struts, gloves with four fingers and one thumb | the program mirrors a single one. Extra thumbs stay |
 
 Put the files here. **The first word of the name decides where a garment is worn:**
 
@@ -66,39 +66,48 @@ Meshy's own file names can stay for heroes: the program finds the skeleton and t
 
 Start small: **one hero and two garments**, then build. Generate the rest when the first ones look right.
 
+**Look at every download before you build:** `onecoat look --model my_game/clothes/Upper_Red_Coat.glb -o download.png` shows it from four sides, free and without Godot. Torn edges, a second thumb or an empty back are cheaper to fix now than later.
+
 ## 3. Build
 
 ```bash
 onecoat build my_game
 ```
 
-It takes about half a minute for a few models and 2 to 3 minutes for 8 heroes with 16 garments. Unchanged models are remembered, so later builds are faster. The program prints one line per hero and `finished: ok`. A model it cannot use is named together with the reason, everything else is still built.
+It takes 1 to 2 minutes for a few models and about 3 minutes for 8 heroes with 16 garments. Later builds are a little faster, because models that did not change are remembered. The program prints one line per hero and `finished: ok`. A model it cannot use is named together with the reason, everything else is still built. From the second build on it also prints what became **better** or **worse** than before.
 
 Results: `my_game/game` (the Godot project) and `my_game/report/report.html` (for people) plus `report.json` (for you).
 
 ## 4. Check
 
 1. Read `report/report.json`: `summary` (single garments and pairs worn together), `not_used`, then `to_do`. Every entry in `to_do` has the garment, the worst hero, a picture and a command to try first.
-2. **Look at the pictures, also when everything is green.** Green only says that little clips. It does not say that the garment looks right. Open `report/pictures/<Hero>__outfits.jpg` for every hero, `report/pictures/<Hero>__<Garment>.jpg` for every garment on at least two different body types, and the pictures named in `to_do`. Each row shows front, back, moving and the worst moment.
-3. Look for what numbers do not see: a hole or a ragged edge, a lump, sleeve or trouser length, a garment turned back to front or upside down, one that is much too big or small, two shoes on one foot, a missing piece, wrong colours. Compare with the model you downloaded: is the flaw in there as well?
-4. Check that Godot reads everything, and take pictures in the real game:
+2. **Look at the pictures, also when everything is green.** Green only says that little clips. It does not say that the garment looks right. Open `report/pictures/<Hero>__outfits.jpg` for every hero and the pictures named in `to_do`.
+3. Check that Godot reads everything, and look at **every garment from four sides** in the real game. One command makes one picture with a row per hero:
 
 ```bash
 onecoat play my_game --check
-onecoat look my_game --hero Mia --wear Upper_Red_Coat,Lower_Jeans --anim run --time 0.3 --angle 30 -o look.png
-onecoat look my_game --hero Mia --wear Lower_Jeans,Feet_Boots --zoom 3 --height 0.15 --angle 25 -o boots.png
+onecoat look my_game --hero all --wear Upper_Red_Coat --close --angle all -o coat.png
+onecoat look my_game --hero all --wear Lower_Jeans,Feet_Boots --angle all --anim run --time 0.3 -o running.png
 ```
 
-Take one close-up (`--zoom 3`) per garment, at the edges: neck, hem, cuffs, top of the boots. `--height` is where the camera looks, 0 = feet, 1 = head. `--anim idle`, `walk` and `run` work for every hero, whatever Meshy called the files. `--anim Stand` is a still pose.
+4. Look for what numbers do not see: a hole or a ragged edge, a lump or crumpled plates, sleeve or trouser length, a garment worn back to front, sideways or upside down, one that is much too big or small, two shoes on one foot, a second thumb, a missing piece, wrong colours.
+5. For every flaw, look at the model **as it was downloaded**. If the flaw is there too, no option helps, only a new model:
+
+```bash
+onecoat look my_game --model Upper_Red_Coat -o download.png
+```
+
+More for `look`: `--zoom 3 --height 0.15` for a close-up (height 0 = feet, 1 = head), `--side 0.2` moves the camera to the right, for example to a hand, `--angle 30` for one direction. `--anim idle`, `walk` and `run` work for every hero, whatever Meshy called the files. If an animation is missing, the build says so and what is used instead.
 
 **What the colours mean** (part of the visible character that is wrong while it moves): green below 0.3 %, yellow below 1 %, red above. Yellow is often invisible in the game: look at the picture before you change anything.
 
 ## 5. Adjust
 
-Change one garment at a time, build, compare the numbers and the pictures. Keep a change only if it is better.
+Try one option per garment, build, and compare. The build prints what became better or worse (`changed_since_last_build` in `report.json`), but the pictures decide. Undo what did not help. Several garments can be changed before one build:
 
 ```bash
-onecoat adjust my_game Upper_Red_Coat --looser 5 --build
+onecoat adjust my_game Upper_Red_Coat --looser 5
+onecoat adjust my_game Lower_Jeans --no-patch --build
 onecoat adjust my_game Upper_Red_Coat --reset --build
 ```
 
@@ -107,19 +116,22 @@ A new value **replaces** the old one of the same option, it is not added to it: 
 | You see | Try first | Then |
 |---|---|---|
 | Skin or a shirt comes through | `--looser 5` | `--size 1.04` |
-| Skin comes through gloves or boots | `--size 1.06` | `--replace` |
+| Skin comes through gloves or boots | `--size 1.06` | `--looser 4` |
 | Trousers come through a coat | coat `--looser 8` | trousers `--looser -3` |
 | Trousers come through boots, sleeves through gloves (they are tucked in by the program) | boots or gloves `--size 1.05` | |
 | Garment too big, stands off | `--looser -4` | `--size 0.95` |
 | Sits too low, too high, too far forward | `--up 15`, `--up -15`, `--forward -10` (millimetres) | |
-| Worn back to front or sideways | `--turn 180`, `--turn 90`, `--turn -90` (degrees) | |
+| Worn back to front | `--turn 180` (after an automatic turn: the command in `to_do`) | |
+| Worn sideways: you see its front at `--angle 90` | `--turn -90` | |
+| Worn sideways: you see its front at `--angle 270` | `--turn 90` | |
 | You look into the hollow body | `--looser -3` | generate the garment again |
 | Sleeves or trouser legs were shortened or stretched on purpose of the design | `--keep-length` | |
 | A hole or a ragged edge that the downloaded model does not have, or a closed end that was cut open | `--keep-closed` | |
-| A lump or a plain patch after "open spots were closed", or a deliberate gap (cut-out, torn shirt) that was filled | `--no-patch` | |
+| A lump, dark shards or a plain patch after "open spots were closed", or a deliberate gap (cut-out, torn shirt) that was filled | `--no-patch`, then look at all four sides: it opens every hole again | |
+| Plates or cloth are crumpled, and in the download they are not | `--size 1.05` | `--reset` if it does not help |
 | The hand should stay visible in a fingerless glove | `--no-replace` | |
 
-[references/flaws.md](references/flaws.md) explains each case, and when it is better to **generate the model again** than to adjust. Two failed tries are enough: a bad model stays bad.
+[references/flaws.md](references/flaws.md) explains each case, and when it is better to **generate the model again** than to adjust. Two failed tries are enough. If the flaw is in the download, a new model is the way. If the download is clean, the program is at its limit there: say so instead of buying a new model.
 
 ## 6. Hand over
 

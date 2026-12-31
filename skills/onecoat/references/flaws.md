@@ -1,15 +1,16 @@
 # Flaws: what they look like, what helps
 
-Order of work: **look at the picture, change one thing, build, look again.** Compare the number in `report.json` before and after, and undo what did not help (`--reset`). Settings are written to `my_game/onecoat.json`, one entry per garment, and count for all heroes. A new value replaces the old one of the same option.
+Order of work: **look at the picture, change one thing, build, look again.** The build prints which numbers became better or worse, undo what did not help (`--reset`). Settings are written to `my_game/onecoat.json`, one entry per garment, and count for all heroes. A new value replaces the old one of the same option.
 
-First question for every flaw: **is it in the downloaded model too?** Then only a new model or a new texture helps. If not, the program made it, and one of the options below helps.
+First question for every flaw: **is it in the downloaded model too?** See it from four sides with `onecoat look my_game --model Upper_Red_Coat -o download.png`. If the flaw is there, only a new model or a new texture helps. If not, the program made it, and one of the options below may help.
 
 ## Clipping
 
 | Picture | Reason | What helps |
 |---|---|---|
 | spots of skin on a shirt or coat, mostly at the shoulder, chest or seat | the cloth lies very close and moves less than the skin | `--looser 5`, up to `10` |
-| skin at the edge of gloves or boots | the hand or foot is bigger than the model | `--size 1.06`, then `--replace` (the glove takes the place of the hand) |
+| skin at the edge of gloves or boots | the hand or foot is bigger than the model | `--size 1.06`, then `--looser 4`. If the glove covers the whole hand, it already takes its place (`--replace` is only for gloves where the program did not see that) |
+| you look through openings of a boot or glove into nothing | the foot inside was left out, because the boot covers it | `--no-replace`. With an open design a few spots stay: closed boots work best |
 | trousers shine through the hem of a coat | both stand off equally far | coat `--looser 8`, or trousers `--looser -3` |
 | trousers shine through boots, sleeves through gloves | the program tucks them in, but the boot is narrower than the leg | boots or gloves `--size 1.05` |
 | trousers with built-in shoes stick out of the boots | two shoes on one foot | generate the trousers again, "no shoes" |
@@ -21,7 +22,8 @@ First question for every flaw: **is it in the downloaded model too?** Then only 
 | Picture | What helps |
 |---|---|
 | far too big or too small, sits at the wrong height | the program misread the garment. `--size 0.9` / `1.1`, `--up`, `--forward`. In `onecoat.json` a size can also be three numbers: `"size": [1.0, 1.1, 1.0]` for width, depth, height |
-| worn back to front, or sideways | the model does not look to the front. `--turn 180`, or `--turn 90` / `--turn -90` |
+| worn back to front | the model does not look to the front: `--turn 180`. Tops and trousers that look to the side are turned by the program, it says so in `to_do`, together with the command for the other direction |
+| worn sideways | if you see its front at `--angle 90`: `--turn -90`. At `--angle 270`: `--turn 90` |
 | upside down | generate it again |
 | sleeves end at the wrist but were meant to be short of it (or longer) | `--keep-length` |
 | the neck, a sleeve or a leg is still closed | generate it again with "empty and hollow, open at the neck and the sleeves" |
@@ -33,7 +35,8 @@ First question for every flaw: **is it in the downloaded model too?** Then only 
 
 | Picture | What helps |
 |---|---|
-| "open spot(s) in the cloth were closed" in the report | Meshy left a hole, the program filled it with cloth copied from an intact spot of the same garment. Fine if you do not notice it. If you see a lump, or if the gap belongs to the design: `--no-patch` |
+| "open spot(s) in the cloth were closed" in the report | Meshy left a hole, the program filled it with cloth copied from an intact spot of the same garment. Fine if you do not notice it. If you see a lump, dark shards or a plain patch, or if the gap belongs to the design: `--no-patch`. It counts for all holes of the garment, so look at all four sides afterwards |
+| plates, scales or thick cloth look crumpled, but not in the download | the program had to move them away from the skin, and stiff parts bend badly. `--size 1.05` gives them more room. If that does not help, it is a limit of the program, not of the model |
 | a hole or a ragged edge that the download does not have | the program cuts lids off at the neck, the waist, the sleeves and the legs, and took too much. `--keep-closed` |
 | one looks into the hollow body from below or from the side | `--looser -3`, else generate again |
 | ragged edges at the neck or the hem | they come from the model. "clean straight hem" in the prompt helps |
@@ -46,7 +49,7 @@ First question for every flaw: **is it in the downloaded model too?** Then only 
 | "no file with a skeleton" | the hero was not rigged, or was downloaded without skin. Rig it in Meshy, take the GLB |
 | clothes sit fine, but the hero's own shirt shows | the hero was generated with clothes on. Generate in underwear |
 | fingers or arms are pulled along by the coat | arms too close to the body in the model. Generate with "arms clearly away from the body" |
-| the hero stands completely still | no idle animation in the folder |
+| the hero only stands and breathes | no idle animation in the folder, the program made a calm stand. The build says which animations are missing |
 
 ## Adjust or generate again?
 

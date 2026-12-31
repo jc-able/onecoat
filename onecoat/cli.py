@@ -11,6 +11,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -119,22 +120,85 @@ def play(a):
 
 
 def look(a):
+    out = Path(a.output).resolve()
+    out.parent.mkdir(parents=True, exist_ok=True)
+    if a.model:
+        return look_at_model(a, out)
+    if not a.project:
+        print("Which project? For example:  onecoat look my_game --wear Upper_Coat --angle all")
+        return 1
     g, game = godot(), Path(a.game or Path(a.project) / "game").resolve()
     if not g:
         print("Pictures from the game need Godot. The pictures in the report folder are made without it.")
         return 1
-    out = Path(a.output).resolve()
-    out.parent.mkdir(parents=True, exist_ok=True)
+    if not (game / "wardrobe/wardrobe.json").exists():
+        print(f"There is no game yet. Run:  onecoat build \"{a.project}\"")
+        return 1
     if not (game / ".godot" / "imported").exists() or (game / "wardrobe/wardrobe.json").stat().st_mtime > (game / ".godot").stat().st_mtime:
         subprocess.run([g, "--headless", "--path", str(game), "--import"], capture_output=True)
-    word = [f"--{k}={v}" for k, v in dict(shot=out, hero=a.hero, wear=a.wear, anim=a.anim, time=a.time, angle=a.angle, zoom=a.zoom, look=a.height, size=a.size).items() if v is not None]
-    start = time.time()
-    r = subprocess.run([g, "--path", str(game), "--", *word], capture_output=True, text=True, timeout=180)
-    if out.exists() and out.stat().st_mtime >= start - 1:
+    data = json.loads((game / "wardrobe/wardrobe.json").read_text("utf-8"))
+    names = [h["name"] for h in data["heroes"]]
+    who = names if a.hero == "all" else a.hero.split(",") if a.hero else names[:1]
+    try:
+        angles = [0.0, 90.0, 180.0, 270.0] if a.angle == "all" else [float(x) for x in (a.angle or "0").split(",")]
+    except ValueError:
+        print("--angle must be a number, several numbers like 0,90,180 or the word all")
+        return 1
+    zoom, height = a.zoom, a.height
+    if a.close and a.wear:                                                                                    # as big as the first garment
+        from .wardrobe import LOOK
+        slot = {i["name"]: i["slot"] for i in data["items"]}.get(a.wear.split(",")[0].strip())
+        z, size = LOOK.get(slot, (0.5, 1.1))
+        zoom, height = zoom or 1.22 / size, z if height is None else height
+    several = len(who) * len(angles) > 1
+    with tempfile.TemporaryDirectory() as d:
+        jobs = [{k: v for k, v in dict(out=str(Path(d) / f"{i}_{k}.png") if several else str(out), hero=h, wear=a.wear, anim=a.anim, time=a.time, angle=w, zoom=zoom, look=height, side=a.side, size=a.size or ("560x680" if several else None)).items() if v is not None}
+                for i, h in enumerate(who) for k, w in enumerate(angles)]
+        (Path(d) / "list.json").write_text(json.dumps(jobs), "utf-8")
+        start = time.time()
+        r = subprocess.run([g, "--path", str(game), "--", f"--shots={Path(d) / 'list.json'}"], capture_output=True, text=True, timeout=60 + 6 * len(jobs))
+        fine = all(Path(j["out"]).exists() and Path(j["out"]).stat().st_mtime >= start - 1 for j in jobs)
+        if fine and several:
+            from PIL import Image
+            from . import draw
+            pictures = [Image.open(j["out"]).convert("RGB") for j in jobs]
+            n = len(angles)
+            draw.sheet([pictures[i * n:i * n + n] for i in range(len(who))], [f"{h}   {SIDES(angles)}" for h in who]).save(out)
+    if fine:
         print(out)
         return 0
     print("Godot made no picture:\n" + "\n".join((r.stdout + r.stderr).splitlines()[-15:]))
     return 1
+
+
+def SIDES(angles):
+    return ", ".join({0: "front", 90: "the hero's left side", 180: "back", 270: "the hero's right side"}.get(w, "") + f" ({w:g})" for w in angles)
+
+
+def look_at_model(a, out):
+    """a model as it was downloaded, from four sides. Godot is not needed"""
+    import numpy as np
+    from . import draw, geo, glb
+    from .wardrobe import find, surface
+    rows, labels = [], []
+    for name in a.model.split(","):
+        f = Path(name)
+        if not f.is_file() and a.project:
+            heroes, clothes = find(a.project)
+            f = Path(clothes.get(name, name))
+        if not f.is_file():
+            print(f"There is no file {name}." + (f" Garments: {', '.join(clothes)}" if a.project else " Give a GLB file, or the project and the name of a garment."))
+            return 1
+        m = glb.read(f)
+        V = m.V - (m.V.max(0) + m.V.min(0)) / 2
+        weld = geo.weld(V, 1e-6)[1]
+        meshes = [dict(V=V, F=m.F[m.mat == i], UV=m.UV, weld=weld, both=True, **surface(x, draw.picture(x["base"], 1024) if x.get("base") else None)) for i, x in enumerate(m.materials)]
+        size = 1.1 * max(np.linalg.norm(V[:, :2], axis=1).max() * 2, np.ptp(V[:, 2]))
+        rows.append([draw.render(meshes, draw.View((np.sin(w), -np.cos(w), 0.12), (0, 0, 0), size, 520, 520), inside=(0.25, 0.12, 0.1)) for w in np.radians((0, 90, 180, 270))])
+        labels.append(f"{f.stem}, as downloaded   front (0), left side (90), back (180), right side (270)")
+    draw.sheet(rows, labels).save(out)
+    print(out)
+    return 0
 
 
 def doctor(a):
@@ -197,12 +261,15 @@ def main(argv=None):
     c.add_argument("--game", help="the Godot project, if it is not <project>/game")
     c.add_argument("--editor", action="store_true", help="open the Godot editor instead of the game")
     c.add_argument("--check", action="store_true", help="only let Godot read the files and report errors")
-    c = command("look", look, "make a picture in Godot")
+    c = command("look", look, "make a picture in Godot, or of a downloaded model", False)
+    c.add_argument("project", nargs="?", help="the project folder")
     c.add_argument("-o", "--output", default="look.png")
     c.add_argument("--game", help="the Godot project, if it is not <project>/game")
-    c.add_argument("--hero"), c.add_argument("--wear", help="garments, separated by commas"), c.add_argument("--anim", help="name of an animation")
-    c.add_argument("--time", type=float, help="second of the animation"), c.add_argument("--angle", type=float, help="0 = front, 90 = side, 180 = back")
+    c.add_argument("--hero", help="one name, several with commas, or all"), c.add_argument("--wear", help="garments, separated by commas"), c.add_argument("--anim", help="name of an animation")
+    c.add_argument("--time", type=float, help="second of the animation"), c.add_argument("--angle", help="0 = front, 90 = the hero's left side, 180 = back. Several with commas, or all: front, left, back, right in one picture")
     c.add_argument("--zoom", type=float, help="2 = twice as close"), c.add_argument("--height", type=float, help="height the camera looks at, 0 = feet, 1 = head"), c.add_argument("--size", help="for example 900x1200")
+    c.add_argument("--close", action="store_true", help="aim at the first garment"), c.add_argument("--side", type=float, help="move the camera to the right, as a part of the body height (minus = left), for example 0.2 for a hand")
+    c.add_argument("--model", help="show this model as it was downloaded, from four sides: a GLB file, or with a project the name of a garment")
     a = p.parse_args(argv)
     return a.run(a) or 0
 

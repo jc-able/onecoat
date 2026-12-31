@@ -18,7 +18,7 @@ func _ready() -> void:
 ## zoom:  1 = the whole body, 2 = twice as close
 ## look:  height the camera looks at, 0 = feet, 1 = top of the head
 ## space: free room above and below the hero, as a part of the picture (for the user interface)
-func frame(angle: float, zoom: float, look := 0.5, space := Vector2(0.09, 0.11), pitch := 5.0) -> void:
+func frame(angle: float, zoom: float, look := 0.5, space := Vector2(0.09, 0.11), pitch := 5.0, side := 0.0) -> void:
 	_turntable.rotation.y = -deg_to_rad(angle)
 	var wide := hero.height / 1.7                   # a small hero gets a small turntable
 	for part: Node3D in [$Rim, $SoftShadow, $Turntable/Disc, $Turntable/FrontMark]:
@@ -30,7 +30,7 @@ func frame(angle: float, zoom: float, look := 0.5, space := Vector2(0.09, 0.11),
 	var distance := seen * 0.5 / tan(deg_to_rad(camera.fov * 0.5))
 	var target := Vector3(0, DISC + hero.height * look + seen * (space.x - space.y) * 0.5, 0)
 	camera.rotation.x = -deg_to_rad(pitch)
-	camera.position = target + camera.basis.z * distance
+	camera.position = target + camera.basis.z * distance + camera.basis.x * hero.height * side
 
 
 ## How many metres of the scene one pixel shows, at the distance of the hero.

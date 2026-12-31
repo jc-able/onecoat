@@ -99,18 +99,19 @@ def make_hero(project, name, path, opts):
 
 def make_garment(project, name, path, opts):
     def make():
-        g = garment.load(path, opts.get("slot"), opts.get("turn", 0))
-        g.name = name
-        garment.place(g)
-        return g
-    g, old = cached(project, "garment", name, fingerprint(path, opts.get("slot"), opts.get("turn", 0), code=("geo.py", "glb.py", "simplify.py", "hero.py", "garment.py")), make)
+        return garment.ready(path, name, opts.get("slot"), opts.get("turn"))
+    g, old = cached(project, "garment", name, fingerprint(path, opts.get("slot"), opts.get("turn"), code=("geo.py", "glb.py", "simplify.py", "hero.py", "garment.py")), make)
     return fit.shape(g, opts), old
 
 
 def step_hero(project, name, path, opts):
     t = time.time()
     h, old = make_hero(project, name, path, opts)
-    return dict(name=name, seconds=round(time.time() - t, 1), cached=old, height=round(float(h.height), 3), quality=h.quality, notes=h.notes, clips=list(h.clips))
+    notes, names = list(h.notes), clip_names(h)
+    lack = [k for k, words in (("idle", "idle|stand|breath"), ("walk", "walk"), ("run", "run|sprint|jog")) if not any(re.search(words, n, re.I) for n in h.clips)]
+    if lack:
+        notes.append(f"no animation for {' and '.join(lack)} in this folder. " + ", ".join(f"{k}: the program uses {'a calm stand it made itself' if names[k] == 'Stand' else names[k]}" for k in lack))
+    return dict(name=name, seconds=round(time.time() - t, 1), cached=old, height=round(float(h.height), 3), quality=h.quality, notes=notes, clips=list(h.clips))
 
 
 def step_garment(project, name, path, opts):
@@ -351,7 +352,7 @@ def build(project, out=None, log=print, only=None):
                 result[kind][n] = r
                 if kind == "clothes":
                     r["wish"] = go.get(n, {})
-                log(f"  {'hero' if kind == 'heroes' else 'garment'} {n}: ready" + ("" if r["cached"] else f" ({r['seconds']:.0f} s)"))
+                log(f"  {'hero' if kind == 'heroes' else 'garment'} {n}: ready" + ("" if r["cached"] else f" ({r['seconds']:.0f} s)") + "".join(f"\n    note: {t}" for t in r["notes"] if kind == "heroes"))
             except BrokenProcessPool:
                 raise
             except Exception as e:
@@ -369,6 +370,7 @@ def build(project, out=None, log=print, only=None):
             textures(out, n, make_hero(p, n, f, ho.get(n, {}))[0].materials)
         entries = {}
         report = p / "report"
+        before = earlier(report / "report.json")
         shutil.rmtree(report, ignore_errors=True)
         jobs = {ex.submit(step_outfit, p, out, report, n, f, ho.get(n, {}), good_c, go): n for n, f in good_h.items()}
         for j in as_completed(jobs):
@@ -393,12 +395,38 @@ def build(project, out=None, log=print, only=None):
     data = dict(version=1, made_with=f"onecoat {__version__}", slots=[s for s in garment.SLOTS + garment.BETA if any(i["slot"] == s for i in items)], heroes=[entries[n] for n in good_h], items=items)
     (out / "wardrobe" / "wardrobe.json").write_text(json.dumps(data, indent=1), "utf-8")
     result |= dict(data=data, project=str(project), out=str(out), report=str(report / "report.html"), seconds=round(time.time() - t0))
+    now = {n: dict(clothes=x["checks"], pairs=x["pairs"]) for n, x in result["heroes"].items()}
+    result["changed"] = compare(before, now)
     from . import report as pages
     result["to_do"] = pages.write(report, result)
+    if result["changed"]:
+        log("  clipping compared with the last build:")
+        for line in result["changed"][:12]:
+            log("    " + line)
     log(f"  done in {result['seconds']} s")
     log(f"  game:   {out}")
     log(f"  report: {result['report']}")
     return result
+
+
+def earlier(file):
+    """the numbers of the last build"""
+    try:
+        return json.loads(file.read_text("utf-8"))["heroes"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+
+
+def compare(before, now, least=0.03):
+    """what got better or worse since the last build, the biggest change first"""
+    def numbers(x):
+        out = {n: c["pierced"] + c["holes"] for n, c in x.get("clothes", {}).items() if c["rating"] != "beta"}
+        return out | {f"{q['inner']} under {q['outer']}": q["pierced"] + q["holes"] for q in x.get("pairs", [])}
+    found = []
+    for hero_name, x in now.items():
+        old = numbers(before.get(hero_name, {}))
+        found += [(old[n] - v, f"{'better' if v < old[n] else 'worse '}  {n} on {hero_name}: {old[n]:.2f} % -> {v:.2f} %") for n, v in numbers(x).items() if n in old and abs(old[n] - v) >= least]
+    return [t for _, t in sorted(found, key=lambda f: -abs(f[0]))]
 
 
 def label(name, slot):
