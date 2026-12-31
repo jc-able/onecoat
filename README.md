@@ -95,9 +95,11 @@ Tested with the clothes and heroes of a real project, straight from Meshy and wi
 | | Green | Yellow | Red |
 |---|---|---|---|
 | Every garment on every hero | **128 of 128** | 0 | 0 |
-| Two garments together (coat over trousers, trousers in boots ...) | **296 of 315** | 19 | 0 |
+| Two garments together (coat over trousers, trousers in boots ...) | **368 of 368** | 0 | 0 |
 
-Green means that less than 0.3 % of the visible character is wrong while it walks and runs, yellow less than 1 %. The build took a bit over two minutes on a Mac mini with M4 and 16 GB. The same clothes also fitted a child of 1.05 m, a giant of 2.38 m, a dwarf and heroes in T-pose (30 of 30 green); these were altered versions of the same heroes.
+Green means that less than 0.3 % of the visible character is wrong while it walks and runs, yellow less than 1 %. The build took about three minutes on a Mac mini with M4 and 16 GB. The same clothes also fitted a child of 1.05 m, a giant of 2.38 m, a dwarf and heroes in T-pose (30 of 30 green); these were altered versions of the same heroes.
+
+**Green only counts clipping.** Whether a garment also looks right, you see in the pictures of the report, so have a look at them.
 
 **It is not magic.** Wide dresses, capes, thick fur and stiff big armour clip more than close-fitting clothes. Clothes bend with the skeleton, they do not swing by themselves. Heroes must be human-shaped, with the arms away from the body. A bad model stays bad: then generate it again.
 
@@ -107,7 +109,7 @@ Green means that less than 0.3 % of the visible character is wrong while it walk
 
 1. **One mannequin for everything.** The program has a neutral body with a net of points. It has 7,044 points, and point number 1440 is always the left elbow.
 2. **Every hero gets the same net.** It is pulled over the hero like a stocking, guided by the skeleton from Meshy.
-3. **Every garment is put on the mannequin.** The program tries many sizes, positions and arm angles until the garment sits best, then cuts open the neck, sleeves and legs. Meshy often closes them.
+3. **Every garment is put on the mannequin.** The program tries many sizes, positions and arm angles until the garment sits best and lays the arms into the sleeves, even when these are bent. Then it cuts open the neck, sleeves and legs, because Meshy often closes them.
 4. **The net carries the garment to every hero**, gives it the hero's own skeleton and pushes it just above the skin.
 5. **What is covered is left out.** Skin that nobody sees cannot poke through. Trousers are tucked into boots and sleeves into gloves, and come out again when the boots or gloves are taken off.
 6. **Then it is tested.** The program looks at the walking and running hero from twelve sides, counts every spot where something comes through, repairs what it can and reports the rest.

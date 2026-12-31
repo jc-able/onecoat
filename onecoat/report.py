@@ -5,8 +5,8 @@ from pathlib import Path
 
 ORDER = ("green", "beta", "yellow", "red")
 COLOUR = dict(green="#4f9d69", yellow="#e0a526", red="#d9534f", beta="#8aa5a3")
-STYLE = """body{font:16px/1.5 system-ui,sans-serif;margin:0;background:#eaf3f1;color:#143c42}main{max-width:1180px;margin:auto;padding:28px}h1{color:#0f4c4f;margin:0 0 4px}h2{color:#0f4c4f;margin:40px 0 8px}
-.wide{overflow-x:auto}table{border-collapse:separate;border-spacing:4px}th{text-align:left;font-weight:600;padding:4px 10px}td{border-radius:8px;padding:6px 12px;color:#fff;text-align:center}td a{color:#fff;text-decoration:none}
+STYLE = """body{font:16px/1.5 system-ui,sans-serif;margin:0;background:#eaf3f1;color:#143c42}main{max-width:1320px;margin:auto;padding:28px}h1{color:#0f4c4f;margin:0 0 4px}h2{color:#0f4c4f;margin:40px 0 8px}
+.wide{overflow-x:auto}table{border-collapse:separate;border-spacing:4px}th{text-align:left;font-weight:600;padding:4px 8px}td{border-radius:8px;padding:6px 8px;color:#fff;text-align:center}td a{color:#fff;text-decoration:none}
 .card{background:#fdf3e3;border-radius:14px;padding:14px 18px;margin:12px 0}.card img,.note img{max-width:100%;border-radius:8px;display:block;margin-top:8px}.dot{display:inline-block;width:13px;height:13px;border-radius:50%;margin-right:7px}small{color:#4a7377}
 .note{background:#fff6e8;border-left:5px solid #f28c38;padding:8px 14px;border-radius:6px;margin:10px 0}code{background:#0f4c4f;color:#fdf3e3;border-radius:6px;padding:2px 8px;font-size:14px;overflow-wrap:anywhere}"""
 
