@@ -167,7 +167,9 @@ def look(a):
     if fine:
         print(out)
         return 0
-    print("Godot made no picture:\n" + "\n".join((r.stdout + r.stderr).splitlines()[-15:]))
+    lines = (r.stdout + r.stderr).splitlines()
+    why = [l.split("SHOT FAILED:")[1].strip() for l in lines if "SHOT FAILED:" in l]
+    print("No picture: " + "\n".join(dict.fromkeys(why)) if why else "Godot made no picture:\n" + "\n".join(lines[-15:]))
     return 1
 
 
@@ -219,9 +221,13 @@ def doctor(a):
             line(False, m, f"missing ({e})")
     line(True, "onecoat", __version__)
     m = shutil.which("meshy")
-    line(bool(m), "Meshy", m or "command line tool not found. Models can also be made on meshy.ai. To install it: npm install -g meshy-cli@1", False)
-    if m:
-        r = subprocess.run([m, "balance"], capture_output=True, text=True)
+    if not m:
+        line(False, "Meshy", "command line tool not found. Models can also be made on meshy.ai. To install it: npm install -g meshy-cli@1", False)
+    else:
+        v = (subprocess.run([m, "--version"], capture_output=True, text=True).stdout.strip().split() or ["?"])[-1].lstrip("v")
+        old = v.startswith("0.")
+        line(not old, "Meshy", f"{v} {m}" + (", an old version. The commands of the skill need version 1: npm install -g meshy-cli@1" if old else ""), False)
+        r = subprocess.run([m, "balance"] + ([] if old else ["get"]), capture_output=True, text=True)
         line(r.returncode == 0, "account", "signed in" if r.returncode == 0 else "not signed in, run: meshy auth login", False)
     g = godot()
     v = subprocess.run([g, "--version"], capture_output=True, text=True).stdout.strip().split("\n")[-1] if g else ""

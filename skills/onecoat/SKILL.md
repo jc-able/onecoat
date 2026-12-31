@@ -7,11 +7,11 @@ description: Make characters with swappable clothes for a Godot game out of Mesh
 
 **Meshy makes** the models, the skeletons and the animations. **The `onecoat` program does the rest:** it places every garment on a mannequin, sews a fitted copy for every hero, leaves out the skin below, checks the clothes while the hero moves, and writes a Godot project with a dressing room and a place to run around. You run commands, look at pictures and adjust. Do not fit anything by hand or in Blender.
 
-**Meshy is needed** to make new models: an account at [meshy.ai](https://www.meshy.ai) with credits. Someone who already has rigged heroes and clothes as GLB files needs no Meshy: set up (step 1), sort the files into the folders as shown in step 2, then go on with step 3.
+**Meshy is needed** to make new models: an account at [meshy.ai](https://www.meshy.ai) with credits, and a Pro plan or higher if you work through its API or command line tool. Someone who already has rigged heroes and clothes as GLB files needs no Meshy: set up (step 1), sort the files into the folders as shown in step 2, then go on with step 3.
 
 ## Ground rules
 
-- **Credits are the person's money.** Say what you want to generate and what it costs, and wait for a yes. A textured model costs about 30 credits, a skeleton 5, an animation 3 (December 2026, check `https://docs.meshy.ai/en/api/pricing`).
+- **Credits are the person's money.** Say what you want to generate and what it costs, and wait for a yes. A textured model costs 30 credits (15 with Meshy's low-poly model), a skeleton 5, an animation 3 (December 2026, check `https://docs.meshy.ai/api/pricing`). One yes covers the list you showed, ask again before every repeat.
 - **Look at pictures yourself.** Numbers find most flaws, not all. Open the pictures of the report before you call anything finished.
 - **Never promise zero clipping.** Say what is green, what is not, and show it.
 - **Never publish or upload** the person's models unless they ask for it.
@@ -44,7 +44,7 @@ Read [references/meshy.md](references/meshy.md) before you generate anything. It
 | **Hero** | one human-shaped figure, whole body, A-pose or T-pose, arms clear of the body, barefoot, in plain tight underwear, short or tied hair | clothes sit on top of other clothes, arms stick to the coat |
 | | rigged by Meshy, GLB, with skin | the program refuses the file and says so |
 | **Garment** | **one garment per model**, empty, no person, no mannequin, complete at the back | parts in the wrong place, holes |
-| | 5,000 to 15,000 triangles | fewer: too coarse to bend. More: simplified by the program (clothes to 12,000, heroes to 35,000). The report can show more than that, because cloth gets finer triangles where it bends |
+| | 5,000 to 15,000 triangles | fewer: too coarse to bend. More than 16,000: simplified to 12,000 by the program (heroes: more than 45,000 to 35,000). The report can show more than that, because cloth gets finer triangles where it bends |
 | **Trousers** | without shoes | the built-in shoes can stick out of the boots |
 | **Boots, gloves** | one pair in one model, boots without open struts, gloves with four fingers and one thumb | the program mirrors a single one. Extra thumbs stay |
 
@@ -62,7 +62,7 @@ my_game/
 
 `Upper` shirts, jackets, coats, armour, dresses · `Lower` trousers, skirts, shorts · `Feet` shoes, boots, sandals · `Hands` gloves, gauntlets. Names become labels in the game: `Upper_Red_Coat` is shown as "Red Coat".
 
-Meshy's own file names can stay for heroes: the program finds the skeleton and the animations by itself, and a single file that ends in `_Merged_Animations.glb` is enough. Clothes need the names above. If you want a hero to have a certain height, write it into `my_game/onecoat.json`: `{"heroes": {"Mia": {"height": 1.65}}}` (metres).
+Meshy's own file names can stay for heroes: the program finds the skeleton and the animations by itself, and a single file that ends in `_Merged_Animations.glb` is enough. Clothes need the names above. Give the height of a hero to Meshy when you make the skeleton. To change it later, write it into `my_game/onecoat.json`: `{"heroes": {"Mia": {"height": 1.65}}}` (metres), that one wins.
 
 Start small: **one hero and two garments**, then build. Generate the rest when the first ones look right.
 

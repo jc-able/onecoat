@@ -16,7 +16,7 @@ It comes with a **skill for AI agents** (Claude Code, Codex, Cursor and others),
 
 ## What you need
 
-- A **Meshy account with credits**. Meshy is needed to make the models. A hero with skeleton and one animation costs about 38 credits, a garment about 30.
+- A **Meshy account with credits**. Meshy is needed to make the models. A hero with skeleton and one animation costs 38 credits, a garment 30 (December 2026). An agent or the command line needs a Pro plan or higher.
 - **[uv](https://docs.astral.sh/uv/)**, a small tool that installs Python programs, and **git**.
 - **[Godot](https://godotengine.org) 4.4** or newer, to play.
 - A computer with a Mac (Apple chip), Windows or Linux (64-bit). So far it was only tested on a Mac, with Godot 4.6.
@@ -97,7 +97,7 @@ Tested with the clothes and heroes of a real project, straight from Meshy and wi
 | Every garment on every hero | **128 of 128** | 0 | 0 |
 | Two garments together (coat over trousers, trousers in boots ...) | **368 of 368** | 0 | 0 |
 
-Green means that less than 0.3 % of the visible character is wrong while it walks and runs, yellow less than 1 %. The build took three to four minutes on a Mac mini with M4 and 16 GB. The same clothes also fitted a child of 1.05 m, a giant of 2.38 m, a dwarf and heroes in T-pose (30 of 30 green); these were altered versions of the same heroes.
+Green means that less than 0.3 % of the visible character is wrong while it walks and runs, yellow less than 1 %. The build took three to four minutes on a Mac mini with M4 and 16 GB. The same clothes also fitted a child of 1.05 m, a giant of 2.38 m, a dwarf and heroes in T-pose (30 of 30 green, two garments together 34 of 35, one yellow); these were altered versions of the same heroes.
 
 **Green only counts clipping.** Whether a garment also looks right, you see in the pictures of the report, so have a look at them.
 
