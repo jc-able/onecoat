@@ -16,7 +16,7 @@ It comes with a **skill for AI agents** (Claude Code, Codex, Cursor and others),
 
 ## What you need
 
-- A **Meshy account with credits**. Meshy is needed to make the models. A hero with skeleton and one animation costs 38 credits, a garment 15 to 30 (December 2026). An agent or the command line needs a Pro plan or higher.
+- A **Meshy account with credits**. Meshy is needed to make the models. A hero with skeleton and one animation costs 38 credits, a garment 15 to 39 (December 2026). An agent or the command line needs a Pro plan or higher.
 - **[uv](https://docs.astral.sh/uv/)**, a small tool that installs Python programs, and **git**.
 - **[Godot](https://godotengine.org) 4.4** or newer, to play. If `onecoat doctor` does not find it, set the variable `GODOT` to the program file.
 - A computer with a Mac (Apple chip), Windows or Linux (64-bit). So far it was only tested on a Mac, with Godot 4.6.
@@ -35,6 +35,10 @@ In other agents: `npx skills add jc-able/onecoat`
 Then say, for example:
 
 > Make me a wardrobe for a game about sky pirates: two heroes with different bodies, two coats, two trousers, one pair of boots. Tell me the Meshy credits before you start.
+
+Or start from one picture:
+
+> Draw an armoured Trojan warrior in Meshy, take his armour apart, make every piece a 3D model and fit it to three people with very different bodies.
 
 The agent asks before it spends credits, builds, looks at the pictures and fixes what does not fit yet.
 
@@ -66,7 +70,7 @@ onecoat build my_game
 onecoat play my_game
 ```
 
-How to generate models that fit well: [prompts and settings for Meshy](skills/onecoat/references/meshy.md).
+How to generate models that fit well, one by one or as a whole outfit from a single picture: [prompts and settings for Meshy](skills/onecoat/references/meshy.md).
 
 ## What you get
 
@@ -97,15 +101,17 @@ Tested with the clothes and heroes of a real project, straight from Meshy and wi
 | Every garment on every hero | **128 of 128** | 0 | 0 |
 | Two garments together (coat over trousers, trousers in boots ...) | **368 of 368** | 0 | 0 |
 
-Green means that less than 0.3 % of the visible character is wrong while it walks and runs, yellow less than 1 %. The build took three to four minutes on a Mac mini with M4 and 16 GB. The same clothes also fitted a child of 1.05 m, a giant of 2.38 m, a dwarf and heroes in T-pose (30 of 30 green, two garments together 35 of 35); these were altered versions of the same heroes.
+Green means that less than 0.3 % of the visible character is wrong while it walks and runs and that the cloth is not torn or crumpled, yellow less than 1 %. The build took three to four minutes on a Mac mini with M4 and 16 GB. The same clothes also fitted a child of 1.05 m, a giant of 2.38 m, a dwarf and heroes in T-pose (30 of 30 green, two garments together 35 of 35); these were altered versions of the same heroes.
 
 **Brand-new models, made only with the prompts of the skill:** two heroes, a raincoat and trousers took 106 credits and a good three minutes of waiting, from the first prompt to the game in Godot. Meshy drew the coat twice and put shoes on the trousers, the program sorted out both. All fits were green.
 
-**Green only counts clipping.** Whether a garment also looks right, you see in the pictures of the report, so have a look at them.
+**A whole outfit from one picture:** Meshy drew a Trojan warrior and took his armour apart, OneCoat fitted it to him and to three new bodies, from short and very heavy (1.58 m) to very tall and thin (1.96 m). Cuirass, skirt, bracers and greaves: 16 of 16 green, cuirass and skirt together 4 of 4. The first try was much worse. It showed that the program did not know bracers and that heavy heroes put their hands through the skirt, and it learned both.
+
+**Green does not mean pretty.** Whether a garment also looks right, you see in the pictures of the report, so have a look at them.
 
 **It is not magic.** Wide dresses, capes, thick fur and stiff big armour clip more than close-fitting clothes. Clothes bend with the skeleton, they do not swing by themselves. Heroes must be human-shaped, with the arms away from the body. A bad model stays bad: then generate it again.
 
-**Beta:** hats, hair, backpacks and belts (`Head_`, `Back_`, `Waist_`) are accepted, but only attached to a bone, not fitted. Expect to move them by hand, or wait for a later version.
+**Beta:** helmets, hats, hair, backpacks and belts (`Head_`, `Back_`, `Waist_`) are accepted, but they are stiff parts on one bone and not checked. Things for the head are put on in the right size, expect to move the others by hand.
 
 ## How it works
 
@@ -113,7 +119,7 @@ Green means that less than 0.3 % of the visible character is wrong while it walk
 2. **Every hero gets the same net.** It is pulled over the hero like a stocking, guided by the skeleton from Meshy.
 3. **Every garment is put on the mannequin.** Tops and trousers that look to the side are turned to the front. Then the program tries many sizes, positions and arm angles until the garment sits best and lays the arms into the sleeves, even when these are bent. At the end it cuts open the neck, sleeves and legs, because Meshy often closes them, and takes off feet and shoes that Meshy put into trousers.
 4. **The net carries the garment to every hero**, gives it the hero's own skeleton and pushes it just above the skin.
-5. **What is covered is left out.** Skin that nobody sees cannot poke through. Trousers are tucked into boots and drawn in below a coat, sleeves are tucked into gloves, and all of it comes out again when the outer garment is taken off.
+5. **What is covered is left out.** Skin that nobody sees cannot poke through. Trousers are tucked into boots and drawn in below a coat, sleeves are tucked into gloves, and all of it comes out again when the outer garment is taken off. Arms swing out a little where a wide body or a wide skirt is in their way.
 6. **Then it is tested.** The program looks at the walking and running hero from twelve sides, counts every spot where something comes through, repairs what it can and reports the rest.
 
 The video about the method behind it: "One Coat, Eight Heroes".

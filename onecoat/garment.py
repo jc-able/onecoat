@@ -19,7 +19,7 @@ BETA = ("Head", "Back", "Waist")                                        # may wo
 HEAVY, LIGHT = 16000, 12000                                             # models with more triangles than HEAVY are simplified to LIGHT
 GAP = 0.008                                                             # metres of air between skin and cloth the placement aims for
 WORDS = dict(Upper=("upper", "top", "shirt", "tshirt", "coat", "jacket", "vest", "hoodie", "sweater", "armor", "chest", "torso", "robe", "tunic", "dress"), Lower=("lower", "bottom", "pants", "trousers", "jeans", "shorts", "skirt", "leggings", "legs"),
-             Feet=("feet", "foot", "boots", "boot", "shoes", "shoe", "sneakers", "sandals", "flippers"), Hands=("hands", "hand", "gloves", "glove", "gauntlets", "gauntlet", "mittens", "bracers"),
+             Feet=("feet", "foot", "boots", "boot", "shoes", "shoe", "sneakers", "sandals", "flippers", "greaves", "greave"), Hands=("hands", "hand", "gloves", "glove", "gauntlets", "gauntlet", "mittens", "bracers", "bracer", "vambraces", "vambrace", "wristbands"),
              Head=("head", "hat", "cap", "helmet", "hair", "hood", "mask", "goggles", "glasses"), Back=("back", "backpack", "pack", "cape", "wings"), Waist=("waist", "belt", "pouch", "hip", "bag"))
 
 
@@ -294,6 +294,100 @@ def loop(q):
     return best
 
 
+def looks(count=420):
+    """directions from the middle of a head, evenly spread, not steeply down"""
+    i = np.arange(count) + 0.5
+    z, a = 1 - 2 * i / count, np.pi * (1 + 5 ** 0.5) * i
+    d = np.stack([np.cos(a) * np.sqrt(1 - z * z), np.sin(a) * np.sqrt(1 - z * z), z], 1)
+    return d[z > -0.5]
+
+
+def eyes(R, c, up, size):
+    """height of the eyes. The nose is the only narrow ridge in a face, and it begins between the eyes. None if there is no nose"""
+    z = np.arange(c[2] + up - 0.03 * size, c[2] + up - 0.24 * size, -0.003)
+    front = lambda x: 1 - R.hit(np.c_[np.full(len(z), c[0] + x * size), np.full(len(z), c[1] - 1), z], np.array([[0, 1.0, 0]]))[0]
+    mid, side = np.max([front(-0.004), front(0.0), front(0.004)], 0), np.minimum(front(0.024), front(-0.024))
+    ridge = np.where(mid > 0.02, np.clip(mid - np.maximum(side, 0), 0, 0.05 * size), 0)
+    ridge = np.convolve(ridge, [0.05, 0.25, 0.4, 0.25, 0.05], "same")
+    for _ in range(4):
+        tip = int(ridge.argmax())
+        low = np.where(ridge < 0.4 * ridge[tip])[0]
+        above, below = max(low[low < tip], default=0), min(low[low > tip], default=len(z))
+        if ridge[tip] < 0.008 * size:
+            return None
+        if ridge[tip] < 0.036 * size and z[0] - z[tip] > 0.075 * size:
+            return z[above] - 0.28 * (z[above] - z[tip])
+        ridge[above:below + 1] = 0                                                                            # a tuft of hair or the edge of the chin
+    return None
+
+
+def skull(V, F, joint, size=1.0):
+    """a head with its hair as a helmet sees it: its middle, how far it reaches in every direction of looks(), and how high the eyes are above the middle"""
+    R, c = Rays(V, F), np.array(joint, float)
+    reach = lambda d: np.maximum(1 - R.hit(c + d, -d)[0], 0)
+    c[2] += 0.05
+    for _ in range(5):
+        left, right, front, back, up = reach(np.array([[1.0, 0, 0], [-1, 0, 0], [0, -1, 0], [0, 1, 0], [0, 0, 1]]))
+        c += [(left - right) / 2, (back - front) / 2, up - 0.575 * (left + right)]
+    z = eyes(R, c, reach(np.array([[0, 0, 1.0]]))[0], size)
+    return c, reach(looks()), (z - c[2] if z is not None else -0.025 * size)
+
+
+def eye_gap(far, turns, tilts):
+    """the gap in a helmet one looks through: height of its upper and lower edge over the middle (None = no such edge). far: distances for every turn (left, right) and every tilt from the top down"""
+    high, low = [], []
+    for t in far:
+        gap = ~np.isfinite(t)
+        k = np.where(gap[1:-1] & gap[2:] & ~gap[:-2])[0]
+        if gap[0] or not len(k):
+            continue
+        i = k[0] + 1
+        high.append(t[i - 1] * np.sin(tilts[i - 1]))
+        j = np.where(~gap[i:])[0]
+        if len(j):
+            low.append(t[i + j[0]] * np.sin(tilts[i + j[0]]))
+    n = len(turns)
+    return np.median(high) if len(high) > n / 2 else None, np.median(low) if len(low) > n / 2 else None
+
+
+def slip_on(X, F, head):
+    """where a head sits in a helmet, a hat or in hair, and how big that has to be: (place in the item, size). It just fits all around, touches at the top or leaves room there, and nothing hangs in front of the eyes. None if there is no hollow"""
+    (reach, eye), d, found, R, N = head[1:], looks(), [], Rays(X, F), face_normals(X, F)
+    N = N * np.sign(np.einsum("ij,ij->i", X[F[:, 0]] - X.mean(0), face_normals(X, F, unit=False)).sum())       # the normals look out of the material
+    (low, high) = np.percentile(X, [0, 100], axis=0)
+    top, side = d[:, 2] > 0.95, (d[:, 2] < 0.85) & (reach > 0)
+    parts = [(x > 0.6) & (d[:, 2] > 0.25) for x in (d[:, 0], -d[:, 0], d[:, 1])] + [(d[:, 1] < -0.5) & (d[:, 2] > 0.35)]        # left, right, back, forehead
+    turns, tilts = np.radians([-26, -22, -18, -14, -10, 10, 14, 18, 22, 26]), np.radians(np.arange(60, -46, -3))
+    fan = np.stack([np.outer(np.sin(turns), np.cos(tilts)), -np.outer(np.cos(turns), np.cos(tilts)), np.tile(np.sin(tilts), (len(turns), 1))], 2).reshape(-1, 3)
+    way = np.concatenate([d, fan])
+    for y in np.linspace(low[1], high[1], 21)[2:-2]:
+        for z in np.linspace(low[2] - 0.4 * (high[2] - low[2]), high[2], 48)[:-1]:
+            p = np.array([(low[0] + high[0]) / 2, y, z])
+            far, k = R.hit(np.tile(p, (len(way), 1)), way)
+            empty = (np.einsum("ij,ij->i", N[k[:len(d)]], d) < 0)[np.isfinite(far[:len(d)])]                  # inside a solid plume one looks at the backs of its triangles
+            far, view = far[:len(d)], far[len(d):].reshape(len(turns), -1)
+            hit = np.isfinite(far)
+            if (hit & top).sum() < 5 or min(hit[k].mean() for k in parts[:3]) < 0.5:                          # a head is enclosed from the left, the right and behind
+                continue
+            t = 1.05 * np.median((reach / far)[hit & top])
+            around = [(reach / far)[hit & k] for k in parts if hit[k].mean() >= 0.5]
+            room = [np.median(x) for x in around]
+            s = max(t, 1.05 * np.percentile((reach / far)[hit & side], 85), *(1.03 * np.percentile(x, 85) for x in around))
+            score = 0.1 * np.log(s) + 2 * np.log(max(room) / min(room)) + 0.8 * np.log(s / t)
+            even = max(room) / min(room) < 1.6
+            up, down = eye_gap(view, turns, tilts)
+            if up is not None:
+                off = (up + down) / 2 * s - eye if down is not None and (up - down) * s < 0.07 else min(up * s - eye - 0.012, 0)
+                score += 0.2 * (off / 0.012) ** 2
+            found.append((empty.mean() > 0.7, even, s, score, p))
+    for real, even in ((True, True), (True, False), (False, True), (False, False)):                           # a hat made of a single layer has no real inside: only then the backs count
+        kind = [x for x in found if x[0] == real and x[1] >= even]
+        if kind:
+            most = 1.4 * min(x[2] for x in kind)                                                              # the largest hollow, not a gap between two layers
+            return min((x for x in kind if x[2] <= most), key=lambda x: x[3])[4:1:-2]
+    return None
+
+
 def place_beta(g):
     """BETA: hats and hair, backpacks, belts and pouches become stiff parts on one bone. Often they need size, up and forward by hand"""
     man, q = mannequin(), g.X
@@ -301,8 +395,7 @@ def place_beta(g):
         head = man.V[man.part == PARTS.index("head")]
         c, low, top = head.mean(0), head[:, 2].min(), head[:, 2].max()
         r = np.ptp(head[:, 0]) / 2
-        inner = hollow(g, q)
-        s = r * 1.12 / inner if inner and inner > 0.12 else 2.5 * r / np.ptp(q[:, 0])
+        s = 2.5 * r / np.ptp(q[:, 0])
         if re.search(r"mask|goggle|glasses|visor", g.name.lower()):                                             # worn in front of the face, a strap goes around the head
             eyes = low + 0.56 * (top - low)
             ring = loop(q)
@@ -314,7 +407,12 @@ def place_beta(g):
                 s = min(s, 2.3 * r / np.ptp(q[:, 0]))
                 move = np.array([c[0], wide[:, 1].min() - 0.012 - q[:, 1].min() * s, eyes])
         else:
-            move = np.array([c[0], c[1], low + 0.62 * (top - low) - q[:, 2].min() * s])
+            head = skull(man.V, man.F[(man.W[:, BONES.index("Head")] > 0.5)[man.F].all(1)], man.J["Head"])
+            head = head[0], head[1], 1.553 - head[0][2]                                                       # the mannequin has no nose
+            found = slip_on(q, g.Fw, head)
+            if found:
+                (p, s), g.hollow = found, (*found, head[0])
+            move = head[0] - p * s if found else np.array([c[0], c[1], low + 0.62 * (top - low) - q[:, 2].min() * s])
         bone = "Head"
     elif g.slot == "Back":
         s = 0.42 / max(np.ptp(q[:, 2]), 0.6)
@@ -331,12 +429,12 @@ def place_beta(g):
             s = 0.16
             move = np.array([waist[:, 0].max() - q[:, 0].min() * s, waist[:, 1].mean(), 0.96])
         bone = "Hips"
-    g.X = q * s + move
+    g.X = g.raw = q * s + move
     g.W = np.zeros((len(g.X), len(BONES)))
     g.W[:, BONES.index(bone)] = 1
     g.anchor = skin_samples()[0].tree.query(g.X)[1]
     g.fit = dict(size=round(float(s), 3), move=np.round(move, 3).tolist(), bone=bone)
-    g.notes.append("BETA: this kind of item is attached to one bone and is not fitted. Move it with size, up, forward and left.")
+    g.notes.append(("BETA: it is put on every head in the right size, but it is not checked for clipping." if hasattr(g, "hollow") else "BETA: this kind of item is attached to one bone and is not fitted.") + " Move it with size, up, forward and left.")
 
 
 def top_height(q, width=0.10):
@@ -517,11 +615,21 @@ def waist(q, s, t, bins=12):
 
 
 def one_ring(F, X, z=0.70):
-    """a skirt: below the crotch the cloth runs once around both legs. Trousers have a gap there, open to the front and to the back"""
-    z = max(z, X[:, 2].min() + 0.04)
+    """a skirt: below the crotch the cloth runs once around both legs. Trousers have a gap there, open to the front and to the back. Shorts under a skirt count as trousers: they have cloth between the legs"""
+    low, rays = X[:, 2].min(), Rays(X, F)
+    z = max(z, low + 0.04)
     w = np.linspace(0, 2 * np.pi, 32, endpoint=False)
-    t = Rays(X, F).hit(np.repeat([[0.0, 0.0, z]], 32, 0), np.stack([np.cos(w), np.sin(w), 0 * w], 1), 0.6)[0]
-    return bool(np.isfinite(t).mean() > 0.85 and np.median(t[np.isfinite(t)]) > 0.1)
+    t = rays.hit(np.repeat([[0.0, 0.0, z]], 32, 0), np.stack([np.cos(w), np.sin(w), 0 * w], 1), 0.6)[0]
+    if np.isfinite(t).mean() < 0.85 or np.median(t[np.isfinite(t)]) < 0.1:
+        return False
+    p = np.array([[0.0, y, h] for h in np.linspace(low + 0.02, z, 7) for y in (-0.04, 0.0, 0.04)])
+    legs = []
+    for side in ([1.0, 0, 0], [-1.0, 0, 0]):
+        way = np.repeat([side], len(p), 0)
+        inner, outer = rays.hit(p, way, 1.0)[0], 1.0 - rays.hit(p + way, -way, 1.0)[0]                         # from the middle outwards, and from outside
+        k = np.isfinite(inner) & np.isfinite(outer)
+        legs.append((inner[k] < 0.6 * outer[k]).sum() / len(p))
+    return min(legs) < 0.5
 
 
 def place_lower(g):
@@ -843,6 +951,8 @@ def place_feet(g):
         d["fun"], d["turn"] = float(r.fun), float((r.x[3] + 180) % 360 - 180)
     g.X = X
     g.fit = dict(size=round(float(np.exp(size[0])), 3), misfit=round(float(np.mean([d["fun"] for d in side.values()])), 2), turned=[round(d["turn"]) for d in side.values()])
+    if min(abs(t) for t in g.fit["turned"]) > 45:
+        g.notes.append("the toes did not point to the front in the model, so the program turned the pair. Look at the picture: does each shoe sit on the right foot? If not: {adjust} --swap --build")
     unpose(g, ("footL", "legL"), {}, A, left)
     unpose(g, ("footR", "legR"), {}, A, ~left)
 
@@ -914,9 +1024,138 @@ def thumb(X, F, u):
     return T / np.linalg.norm(T), float(np.mean([s for _, s in best]) * min(1, len(best) / 3))
 
 
+def named(g, *words):
+    """does the file name say one of these words?"""
+    return any(w in g.name.lower().replace("_", "").replace("-", "").replace(" ", "") for w in words)
+
+
+def tube(X, F):
+    """the direction a tube runs in: the one its walls never face"""
+    n = face_normals(X, F, unit=False)
+    area = np.linalg.norm(n, axis=1)
+    n = n / np.maximum(area, 1e-12)[:, None]
+    u = np.linalg.eigh((n * area[:, None]).T @ n)[1][:, 0]
+    return u if u[2] < 0 else -u
+
+
+def see_through(X, F, u):
+    """can one look through it from end to end? Yes with a bracer, no with a glove"""
+    p = Surface(X, F, 4000, seed=5).p
+    c = (np.percentile(p, 98, axis=0) + np.percentile(p, 2, axis=0)) / 2
+    x, y = np.linalg.svd(np.eye(3) - np.outer(u, u))[0][:, :2].T
+    r = 0.25 * min(np.ptp((p - c) @ x), np.ptp((p - c) @ y))
+    a = np.linspace(0, 2 * np.pi, 12, endpoint=False)
+    o = np.r_[[c], c + r * (np.cos(a)[:, None] * x + np.sin(a)[:, None] * y), c + r / 2 * (np.cos(a)[:, None] * x + np.sin(a)[:, None] * y)]
+    R = Rays(X, F)
+    return float((~np.isfinite(R.hit(o, np.tile(u, (len(o), 1)))[0]) & ~np.isfinite(R.hit(o, np.tile(-u, (len(o), 1)))[0])).mean())
+
+
+def slit(X, F, u, low=0.08, high=0.8):
+    """the side where a bracer is laced or buckled: seen from its middle line there is the least wall. Direction, and how clear it is (0 to 1)"""
+    p = Surface(X, F, 6000, seed=5).p
+    x, y = np.linalg.svd(np.eye(3) - np.outer(u, u))[0][:, :2].T
+    h = p @ u
+    start, long = np.percentile(h, 0.5), np.ptp(np.percentile(h, [0.5, 99.5]))
+    a = np.radians(np.arange(0, 360, 10))
+    d = np.cos(a)[:, None] * x + np.sin(a)[:, None] * y
+    o = []
+    for part in np.linspace(low, high, 25):                                                                   # the end near the elbow is often cut out, that says nothing
+        q = p[np.abs(h - start - part * long) < 0.03 * long]
+        if len(q) > 20:
+            o.append(((np.percentile(q @ x, 97) + np.percentile(q @ x, 3)) / 2) * x + ((np.percentile(q @ y, 97) + np.percentile(q @ y, 3)) / 2) * y + (start + part * long) * u)
+    if not o:
+        return x, 0.0
+    o = np.array(o)
+    wall = np.isfinite(Rays(X, F).hit(np.repeat(o, len(d), 0), np.tile(d, (len(o), 1)))[0]).reshape(len(o), len(d)).mean(0)
+    gap = ((1 - wall)[:, None] * d).sum(0)
+    return gap / max(np.linalg.norm(gap), 1e-9), float(np.linalg.norm(gap) / max((1 - wall).sum(), 1.0) * (1 - wall).max())
+
+
+def on_forearm(g, left):
+    """bracers have no hand in them. The name says it, otherwise the shape: open at both ends and no thumb"""
+    if named(g, "bracer", "vambrace", "armguard", "wristband"):
+        return True
+    if named(g, "glove", "gauntlet", "mitten"):
+        return False
+    for pick in (left, ~left):
+        F = g.Fw[pick[g.Fw].all(1)]
+        u = tube(g.X, F)
+        if see_through(g.X, F, u) < 0.6 or thumb(g.X, F, u)[0] is not None:
+            return False
+    g.fit = getattr(g, "fit", {})
+    g.fit.setdefault("asks", []).append(("This pair is open at both ends and has no thumbs, so it is worn on the forearms, like bracers. Is that right?", "give the file a name that says it, for example Hands_Gloves.glb"))
+    return True
+
+
+def place_bracers(g, left):
+    """The narrow end goes to the wrist, laces and buckles to the inside of the arm. A bracer without a slit shows its front on the outside, where the back of the hand is"""
+    man, X, jobs = mannequin(), g.X.copy(), {}
+    for pick, side, k in ((left, "Left", 1), (~left, "Right", -1)):
+        keep = pick[g.Fw].all(1)
+        q = samples(g, 1800, keep)[0]
+        u, p = tube(g.X, g.Fw[keep]), Surface(g.X, g.Fw[keep], 9000, seed=5).p
+        x, y = np.linalg.svd(np.eye(3) - np.outer(u, u))[0][:, :2].T
+        h = p @ u
+        low, long = np.percentile(h, 0.5), np.ptp(np.percentile(h, [0.5, 99.5]))
+        wide = [sum(np.ptp(np.percentile(p[(h > low + a * long) & (h < low + b * long)] @ d, [2, 98])) for d in (x, y)) for a, b in ((0.04, 0.24), (0.76, 0.96))]
+        if wide[0] < 0.94 * wide[1]:                                                                          # u points down, but the wide end is there: this one stands on its head
+            u = -u
+        inner, clear = slit(g.X, g.Fw[keep], u)
+        front = -inner if clear > 0.25 else np.array([0, -1.0, 0])
+        front = front - (front @ u) * u
+        front /= np.linalg.norm(front)
+        elbow, wrist = man.J[side + "ForeArm"], man.J[side + "Hand"]
+        arm = np.linalg.norm(wrist - elbow)
+        ax = (wrist - elbow) / arm
+        T = thumb_of_mannequin(side)
+        back = k * np.cross(T - (T @ ax) * ax, ax)
+        back /= np.linalg.norm(back)
+        turn = np.stack([ax, back, np.cross(ax, back)], 1) @ np.stack([u, front, np.cross(u, front)])
+        B = Body(("arm" + side[0], "hand" + side[0]))
+        B.cut(((B.rest - elbow) @ ax > -0.04) & ((B.rest - wrist) @ ax < 0.06))
+        c = np.median(p, 0)
+        c = c + ((np.percentile(h, 99.5) - c @ u)) * u                                                        # the middle of the end that goes to the wrist
+        ends = np.percentile((q - c) @ u, [1, 99])
+        jobs[side] = dict(pick=pick, q=(q - c) @ turn.T, c=c, turn=turn, B=B, ax=ax, wrist=wrist, arm=arm, ends=ends, clear=clear)
+
+    def free(x, d, size=None):
+        s, more = x[0] if size is None else size[0], x[7] if size is None else size[1]
+        S = np.exp(s) * (np.eye(3) + (np.exp(more) - 1) * np.outer(d["ax"], d["ax"]))                          # as long as the arm needs it
+        return S @ np.eye(3), Rotation_xyz(x[4:7]), d["wrist"] + x[1:4]
+
+    def cost(x, d, size=None):
+        S, R, t = free(x, d, size)
+        B, y = d["B"], (d["q"] @ S) @ R.T + t
+        far, j = B.tree.query(y)
+        far = far * np.where(np.einsum("ij,ij->i", y - B.p[j], B.n[j]) < 0, -1, 1)
+        a = np.where(far < GAP, np.minimum(GAP - far, 0.05) * 3, np.minimum(far - GAP, 0.08)).mean()
+        along = d["ends"] * np.exp((x[0] + x[7]) if size is None else size.sum()) + x[1:4] @ d["ax"]              # where the two ends are, seen from the wrist
+        aside = np.linalg.norm(x[1:4] - (x[1:4] @ d["ax"]) * d["ax"])
+        more = x[7] if size is None else size[1]
+        return 100 * a + 40 * abs(along[1] + 0.012) + 120 * max(0.035 - (d["arm"] + along[0]), 0) + 250 * aside ** 2 + 0.002 * (x[4:7] ** 2).sum() + 6 * more ** 2
+
+    step = np.array([0.08, 0.01, 0.01, 0.01, 5.0, 5.0, 5.0, 0.08])
+    for d in jobs.values():
+        girth = np.median(np.linalg.norm(d["q"] - (d["q"] @ d["ax"])[:, None] * d["ax"], axis=1))
+        starts = [np.r_[np.log(r / girth), 0, 0, 0, 0, 0, 0, z] for r in (0.045, 0.052, 0.06, 0.07) for z in (0, -0.2, 0.15)]
+        d["best"] = min((settle(cost, x, step, 420, (d,)) for x in sorted(starts, key=lambda x: cost(x, d))[:3]), key=lambda r: r.fun)
+    size = np.mean([d["best"].x[[0, 7]] for d in jobs.values()], 0)                                            # both get the same size
+    for d in jobs.values():
+        r = settle(cost, d["best"].x, step * 0.5, 300, (d, size))
+        S, R, t = free(r.x, d, size)
+        X[d["pick"]] = (((g.X[d["pick"]] - d["c"]) @ d["turn"].T) @ S) @ R.T + t
+        d["fun"] = float(r.fun)
+    g.X, E = X, np.stack([np.c_[np.eye(3), np.zeros(3)]] * len(BONES))
+    g.fit = getattr(g, "fit", {}) | dict(size=round(float(np.exp(size[0])), 3), longer=round(float(np.exp(size[1])), 2), misfit=round(float(np.mean([d["fun"] for d in jobs.values()])), 2), worn="forearm", slit=round(min(d["clear"] for d in jobs.values()), 2))
+    unpose(g, ("handL", "armL"), {}, E, left)
+    unpose(g, ("handR", "armR"), {}, E, ~left)
+
+
 def place_hands(g):
     """The fingers of a raw pair of gloves point down or up. A pair that points up can show its palms or its backs: the thumbs tell which one belongs to the left hand"""
     left, raw, flip = halves(g), g.X, np.diag([1.0, -1.0, -1.0])
+    if on_forearm(g, left):
+        return place_bracers(g, left ^ bool(getattr(g, "swap", False)))
     ends, hand, T = 0, 0.0, []
     for pick, k in ((left, 1), (~left, -1)):
         F = g.Fw[pick[g.Fw].all(1)]

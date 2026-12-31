@@ -46,12 +46,6 @@ def smooth(X, A, times=1, strength=0.5, mask=None):
     return X
 
 
-def grow(A, mask, times=1):
-    for _ in range(times):
-        mask = mask | (A @ mask.astype(float) > 0)
-    return mask
-
-
 def components(n, F):
     g = sp.coo_matrix((np.ones(3 * len(F)), (F.T.ravel(), np.roll(F, -1, 1).T.ravel())), shape=(n, n))
     return connected_components(g, directed=False)

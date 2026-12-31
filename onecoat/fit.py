@@ -1,14 +1,17 @@
 """Fitting: opens the garment, lays it on the mannequin, carries it to every hero, gives it bones and hides the skin below."""
 import numpy as np
 from scipy.sparse.csgraph import connected_components
+from scipy.ndimage import gaussian_filter, map_coordinates, maximum_filter
+from scipy.spatial import ConvexHull
 
 from .draw import picture
-from .garment import BETA, adjust, skin_samples, unpose
+from .garment import BETA, adjust, named, skin_samples, skull, slip_on, unpose
 from .geo import *
-from .hero import BONES, PARTS, full_weights, mannequin, skin
+from .hero import BONES, PARTS, mannequin, skin
 
 CLEAR = dict(Upper=0.007, Lower=0.004, Feet=0.004, Hands=0.004)          # metres between skin and cloth
 FREE = 0.015                                                             # from this distance to the skin on, the cloth around a point counts more than the skin below it
+DEEP = 0.05                                                              # layers of a garment that lie closer together than this belong together
 SOFT = 0.012                                                             # cloth on the skin evens out its movement over this distance
 
 
@@ -283,10 +286,13 @@ def pattern(g, tries=90, worst=0.12):
         Q /= np.linalg.norm(Q, axis=1)[:, None] + 1e-9
         m, up = P.mean(0), Q.mean(0)
         up /= np.linalg.norm(up) + 1e-9
-        ring = good[np.unique(np.concatenate(tree.query_ball_point(P[3::4], 0.03)).astype(int))]
-        if len(ring) < 4:
-            ring = good[tree.query(m, min(12, len(good)))[1]]
-        want, spread = np.median(colour[ring], 0), colour[ring].std(0)
+        bare = ~np.isfinite(R.hit(P[3::4] - 0.03 * Q[3::4], Q[3::4], 0.13)[0])                                  # the part of the piece one can see: the cloth right next to it counts
+        ring = good[np.unique(tree.query(P[3::4][bare] if bare.any() else P[3::4], min(6, len(good)))[1])]
+        close = (np.abs(colour[ring][:, None] - colour[ring][None]).mean(2) < 0.09).mean(1)                    # the colour most of the cloth around it has, the darker one if in doubt: gaps lie in the shade
+        first = ring[np.argmax(close - 0.6 * colour[ring].mean(1))]
+        want = colour[first]
+        g.UV[g.F[f]] = g.UV[C[first]].mean(0)
+        g.mat[f] = g.mat[old[first]]
         spots = np.array(tree.query_ball_point(m, 0.4), int)
         spots = good[rng.choice(spots, min(tries, len(spots)), replace=False)] if len(spots) else spots
         flip = np.array([-1.0, 1, 1])
@@ -304,7 +310,7 @@ def pattern(g, tries=90, worst=0.12):
             t, tri = R.hit(p + 0.1 * q, -q, 0.16)
             ok = np.isfinite(t) & seen[tri]
             off = np.where(ok, np.abs(colour[tri] - want).mean(1), 1.0).reshape(-1, 4)
-            fits = ok.reshape(-1, 4).all(1) & (off.mean(1) < worst + spread.mean())
+            fits = ok.reshape(-1, 4).all(1) & (off.mean(1) < worst)
             if fits.any():
                 found.append((fits, off.mean(1) - bonus, (p + (0.1 - np.where(ok, t, 0.1))[:, None] * q).reshape(-1, 4, 3), tri.reshape(-1, 4)))
         left = np.ones(len(f), bool)
@@ -430,19 +436,21 @@ def patch(g, largest=0.045, more=None):
     label = connected_components(sp.coo_matrix((np.ones(k.sum()), (pairs[k, 0], pairs[k, 1])), shape=(len(man.F),) * 2), directed=False)[1]
     area = np.bincount(label, weights=np.linalg.norm(face_normals(man.V, man.F, unit=False), axis=1) / 2 * share if more is None else more)
     ends = np.bincount(label, weights=open_ & np.isin(part, [PARTS.index(p) for p in ("head", "handL", "handR", "footL", "footR")])) > 0
-    island = open_ & (area[label] < largest) & (area[label] > (0.00006 if more is None else 0.00012)) & ~ends[label]
+    left = np.bincount(label, weights=open_ & getattr(g, "leave", np.zeros(len(man.F), bool))) > 0
+    island = open_ & (area[label] < largest) & (area[label] > (0.00006 if more is None else 0.00012)) & ~ends[label] & ~left[label]
     found = len(np.unique(label[island]))
     if not found:
         return
     g.patched += found
+    spot = np.where(island, label, -1)
     for _ in range(2):                                                                                         # two rows more, so that the piece ends below the cloth
-        v = np.zeros(len(man.V), bool)
-        v[man.F[island]] = True
-        island |= v[man.F].any(1) & ~open_
-    F = man.F[island]
-    piece = connected_components(sp.coo_matrix((np.ones(len(k2 := face_pairs(F))), (k2[:, 0], k2[:, 1])), shape=(len(F),) * 2), directed=False)[1]
-    u, inv = np.unique(F, return_inverse=True)
-    F = inv.reshape(-1, 3)
+        v = np.full(len(man.V), -1)
+        v[man.F[spot >= 0]] = spot[spot >= 0][:, None]
+        spot = np.where((spot < 0) & ~open_, v[man.F].max(1), spot)
+    F = man.F[spot >= 0]
+    u, inv = np.unique(spot[spot >= 0][:, None] * len(man.V) + F, return_inverse=True)                         # every open spot is a piece of its own
+    u, F = u % len(man.V), inv.reshape(-1, 3)
+    piece = parts(F)
     out = g.Fw[outside(g, g.Fw)]
     cloth = np.unique(out if len(out) else g.Fw)
     d, k = cKDTree(g.X[cloth]).query(man.V[u], min(6, len(cloth)))
@@ -465,8 +473,61 @@ def patch(g, largest=0.045, more=None):
     g.Fw, g.inv, g.X = np.concatenate([g.Fw, b + F]), np.concatenate([g.inv, b + F.ravel()]), np.concatenate([g.X, P])
     g.mat, g.shown = np.concatenate([g.mat, mat]), np.concatenate([g.shown, np.zeros(len(F), int)])
     g.W = np.concatenate([g.W, man.W[u]])
+    g.new = np.concatenate([getattr(g, "new", np.full(b, -1)), u])                                             # which point of the mannequin it was made from, -1 = the garment itself
     g.anchor = np.concatenate([g.anchor, skin_samples()[0].tree.query(man.V[u])[1]])
-    g.notes = [n for n in g.notes if "open spot(s)" not in n] + [f"{g.patched} open spot(s) in the cloth were closed. If they belong to the design: {{adjust}} --no-patch --build"]
+    count_patches(g)
+
+
+def count_patches(g, keep=True):
+    """the note for the report, with the places of the largest spots as "onecoat look" counts them"""
+    g.notes = [n for n in g.notes if "open spot(s)" not in n]
+    new = np.where((made(g) >= 0)[g.Fw].all(1) & keep)[0]
+    if g.patched and len(new):
+        piece, N, tall, where = parts(g.Fw[new]), face_normals(g.X, g.Fw[new], unit=False), np.ptp(mannequin().V[:, 2]), []
+        for k in np.argsort(-np.bincount(piece, np.linalg.norm(N, axis=1)))[:3]:
+            z, w = g.X[g.Fw[new[piece == k]], 2].mean(), N[piece == k].sum(0)
+            where.append(f"--height {z / tall:.2f} --angle {round(np.degrees(np.arctan2(w[0], -w[1])) / 10) * 10 % 360}")
+        g.notes.append(f"{g.patched} open spot(s) in the cloth were closed. To see the largest: onecoat look with --zoom 3 and {' or '.join(where)}. If they belong to the design: {{adjust}} --no-patch --build")
+
+
+def parts(F):
+    """which triangles hang together"""
+    k = face_pairs(F)
+    return connected_components(sp.coo_matrix((np.ones(len(k)), (k[:, 0], k[:, 1])), shape=(len(F),) * 2), directed=False)[1]
+
+
+def ragged(g, most=0.38):
+    """new cloth whose own edge one can see, for example in the armhole of a vest, would look like a torn-off scrap: the spot is a real opening and stays open. Gives these triangles"""
+    man, bad = mannequin(), np.zeros(len(g.Fw), bool)
+    new = np.where((made(g) >= 0)[g.Fw].all(1))[0]
+    if not len(new):
+        return bad
+    N, F, piece = body_surface().signed(g.X)[1], g.Fw[new], parts(g.Fw[new])
+    R = Rays(np.concatenate([g.X, man.V]), np.concatenate([g.Fw, man.F + len(g.X)]))
+    e, i, count = np.unique(np.sort(F[:, [0, 1, 1, 2, 2, 0]].reshape(-1, 2), 1), axis=0, return_index=True, return_counts=True)
+    e, own = e[count == 1], piece[i[count == 1] // 3]
+    q, w, long = g.X[e].mean(1), N[e].mean(1), np.linalg.norm(g.X[e[:, 0]] - g.X[e[:, 1]], axis=1)
+    w /= np.maximum(np.linalg.norm(w, axis=1)[:, None], 1e-9)
+    free, tried = np.zeros(len(e)), np.zeros(len(e))
+    for d in directions(60):
+        for d in (d, -d):
+            look = w @ d > 0.25
+            free += look & ~np.isfinite(R.hit(q + 0.001 * w, d[None], 0.8)[0])
+            tried += look
+    seen_ = np.bincount(own, weights=long * (free > 0.15 * tried), minlength=piece.max() + 1) / np.maximum(np.bincount(own, weights=long, minlength=piece.max() + 1), 1e-9)
+    bad[new] = seen_[piece] > most
+    if bad.any():
+        v = np.zeros(len(man.V), bool)
+        v[made(g)[g.Fw[bad]]] = True
+        g.leave = getattr(g, "leave", np.zeros(len(man.F), bool)) | v[man.F].all(1)
+        g.patched -= int((seen_ > most).sum())
+        count_patches(g, ~bad)
+    return bad
+
+
+def made(g):
+    """for every point of the garment the point of the mannequin it was made from, -1 = it belongs to the garment itself"""
+    return getattr(g, "new", np.full(len(g.X), -1))
 
 
 def reach(g):
@@ -601,6 +662,8 @@ def keep_faces(g, keep):
     g.F, g.Fw = newv[g.F], new[g.Fw]
     g.V, g.UV, g.inv = g.V[old_v], g.UV[old_v], new[g.inv[old_v]]
     g.X, g.W, g.anchor = g.X[used], g.W[used], g.anchor[used]
+    if hasattr(g, "new"):
+        g.new = g.new[used]
     g.first = np.zeros(len(g.X), int)
     g.first[g.inv[::-1]] = np.arange(len(g.inv))[::-1]
 
@@ -647,8 +710,114 @@ class Cloth:
         return self.lu.solve(self.trust[:, None] * wish)
 
 
+class Tube:
+    """What a skirt lies on: the body with a tight ribbon around it at every height. So it spans the gap between the legs and all creases"""
+    TURN = 240
+
+    def __init__(self, P, step=0.01, axis=None):
+        """axis: one centre for all heights instead of one for each"""
+        low = P[:, 2].min()
+        self.low, self.step, rows = low, step, []
+        a = np.arange(self.TURN) / self.TURN * 2 * np.pi
+        u = np.stack([np.cos(a), np.sin(a)], 1)
+        row = ((P[:, 2] - low) / step).astype(int)
+        order = np.argsort(row, kind="stable")
+        cut = np.searchsorted(row[order], np.arange(row.max() + 2))
+        for i in range(row.max() + 1):
+            q = P[order[cut[max(i - 1, 0)]:cut[min(i + 2, len(cut) - 1)]], :2]
+            if len(q) < 12 or np.ptp(q, axis=0).min() < 0.01:
+                rows.append(rows[-1] if rows else None)
+                continue
+            hull = ConvexHull(q)
+            c = q[hull.vertices].min(0) / 2 + q[hull.vertices].max(0) / 2 if axis is None else axis
+            n, d = hull.equations[:, :2], hull.equations[:, 2]
+            k = u @ n.T
+            rows.append((c, np.where(k > 1e-6, np.maximum(-(n @ c + d), 0) / np.maximum(k, 1e-6), np.inf).min(1)))
+        first = next(r for r in rows if r is not None)
+        rows = [r if r is not None else first for r in rows]
+        self.c, self.r = np.array([r[0] for r in rows]), np.array([r[1] for r in rows])
+
+    def depth(self, X):
+        t = np.clip((X[:, 2] - self.low) / self.step - 0.5, 0, len(self.r) - 1.001)
+        i, w = t.astype(int), t - t.astype(int)
+        c = self.c[i] * (1 - w)[:, None] + self.c[i + 1] * w[:, None]
+        d = X[:, :2] - c
+        far = np.linalg.norm(d, axis=1)
+        a = (np.arctan2(d[:, 1], d[:, 0]) / (2 * np.pi) % 1) * self.TURN
+        j, v = a.astype(int) % self.TURN, a - np.floor(a)
+        k = (j + 1) % self.TURN
+        r = (self.r[i, j] * (1 - v) + self.r[i, k] * v) * (1 - w) + (self.r[i + 1, j] * (1 - v) + self.r[i + 1, k] * v) * w
+        return far - r, np.c_[d / np.maximum(far, 1e-9)[:, None], np.zeros(len(X))]
+
+
+def tube(h=None, straight=False):
+    """the tube of a hero, or of the mannequin. straight: measured from one upright line through the hips"""
+    keep = h if h is not None else mannequin()
+    if not hasattr(keep, "tube"):
+        if h is not None:
+            P = solid(h, "Lower").p
+        else:
+            S = body_surface()
+            P = S.p[np.isin(keep.part[keep.F[S.tri]].max(1), [i for i, p in enumerate(PARTS) if p[:3] not in ("arm", "han", "hea")])]
+        t = keep.tube = Tube(P)
+        hips = int(np.clip((keep.J["LeftUpLeg"][2] - t.low) / t.step, 0, len(t.c) - 1))
+        keep.straight = Tube(P, axis=t.c[hips])
+    return keep.straight if straight else keep.tube
+
+
+def around(t, X):
+    """place of points around an upright line: side (0 to 1), distance, height as a row of the tube"""
+    d = X[:, :2] - t.c[0]
+    return np.arctan2(d[:, 1], d[:, 0]) / (2 * np.pi) % 1, np.linalg.norm(d, axis=1), np.clip((X[:, 2] - t.low) / t.step - 0.5, 0, len(t.r) - 1)
+
+
+def curtain(t, side, row, most):
+    """how far out a cloth hangs that starts at these points: straight down from the widest spot above. For every row and side of the tube"""
+    top = np.zeros(t.TURN)                                                                                    # where the cloth begins on this side
+    np.maximum.at(top, (side * t.TURN).astype(int) % t.TURN, row)
+    top = np.minimum(maximum_filter(top, 15, mode="wrap"), (most - t.low) / t.step)
+    on = np.arange(len(t.r))[:, None] <= top
+    r = np.where(on, np.maximum.accumulate(np.where(on, t.r, 0)[::-1], 0)[::-1], t.r)
+    return gaussian_filter(r, (2, 5), mode=("nearest", "wrap"))
+
+
+def hang(g, h, X):
+    """A skirt hangs from its waistband and takes no notice of the crease below a belly. X: where the map of the body puts it. Only the side and the height come from there, evened out all around. The distance is the one on the mannequin, measured from a cloth that hangs straight down"""
+    man, t, u = mannequin(), tube(None, True), tube(h, True)
+    side, far, row = around(t, g.X)
+    side1 = around(u, X)[0]
+    n = np.linalg.norm(face_normals(g.X, g.Fw, unit=False), axis=1)
+    w = np.bincount(g.Fw.ravel(), np.repeat(n, 3), len(X)) + 1e-9
+    cell = (side * t.TURN).astype(int) % t.TURN
+
+    def even(x, width):
+        """sum around every side, wide and soft"""
+        return gaussian_filter(np.bincount(cell, w * x, t.TURN), width * t.TURN, mode="wrap") + 1e-15
+
+    at = lambda x: map_coordinates(x, [side * t.TURN - 0.5], order=1, mode="grid-wrap")
+    turn = at(even((side1 - side + 0.5) % 1 - 0.5, 0.035) / even(np.ones(len(X)), 0.035))
+    z, y = g.X[:, 2] - g.X[:, 2].mean(), X[:, 2]
+    s, sz, sy, szz, szy = (even(x, 0.06) for x in (np.ones(len(X)), z, y, z * z, z * y))
+    slope = np.clip((s * szy - sz * sy) / np.maximum(s * szz - sz * sz, 1e-12), 0.6 * h.size, 1.6 * h.size)
+    Y = X.copy()
+    Y[:, 2] = at((sy - slope * sz) / s) + at(slope) * z
+    side1 = (side + turn) % 1
+    row1 = np.clip((Y[:, 2] - u.low) / u.step - 0.5, 0, len(u.r) - 1)
+    out = far - map_tube(curtain(t, side, row, man.J["Spine1"][2]), row, side)
+    out = map_tube(curtain(u, side1, row1, h.J["Spine1"][2]), row1, side1) + out * h.size
+    Y[:, :2] = u.c[0] + out[:, None] * np.stack([np.cos(side1 * 2 * np.pi), np.sin(side1 * 2 * np.pi)], 1)
+    return Y
+
+
+def map_tube(r, row, side):
+    """a value of the tube between its rows and sides"""
+    return map_coordinates(np.c_[r, r[:, :1]], [row, side % 1 * r.shape[1]], order=1, mode="nearest")
+
+
 def depth(S, X):
     """distance to the skin (minus = below it) and the direction outwards. Next to a sharp edge the closest spot can lie on the underside of a hem: whoever sees the front of the skin on the way there is outside"""
+    if isinstance(S, Tube):
+        return S.depth(X)
     s, N, q = S.signed(X)
     i = np.where(s < -0.006)[0]
     if len(i) and hasattr(S, "body"):
@@ -682,6 +851,8 @@ def push_out(X, F, S, clear, links=None, rounds=4, soft=1.5, hold=0.03, active=T
         X = X + solve(K, n, [(i, np.full(len(i), 1.0), N[i] * need[i, None]), (everyone, np.full(n, hold * (1 if r else 0.3)), np.zeros((n, 3)))])
     s, N = depth(S, X)
     need = np.where(active & (clear - s < most), np.maximum(clear * 0.6 - s, 0), 0)
+    if isinstance(S, Tube):
+        return X + N * need[:, None]
     return over_edges(X + N * need[:, None], F, S, clear, K, active)
 
 
@@ -722,9 +893,19 @@ ENDS = dict(Hands=("handL", "handR"), Feet=("footL", "footR"), Lower=("footL", "
 
 
 def replaced(g):
-    """gloves or boots that cover (nearly) the whole hand or foot simply take its place: they keep their own shape and the skin inside is left out. Never only one of the two; flippers and open sandals (about 70 %) do not count"""
-    much = covered(g, ENDS.get(g.slot, ()))
-    return [PARTS.index(p) for p in much] if much and np.mean(list(much.values())) > 0.77 else []
+    """Closed gloves and boots simply take the place of the hand or foot: they keep their own shape and the skin inside is left out. Never only one of the two.
+    In open sandals and flippers one sees the foot, so it stays: from outside more than a fifth of its skin is visible, in closed boots and gloves less than a tenth"""
+    ends = ENDS.get(g.slot, ())
+    if not ends or np.mean(list(covered(g, ends).values())) < 0.6:
+        return []
+    man, raw = mannequin(), g.X
+    g.replaces = []
+    settle(g)                                                                                                 # above the skin, so that a tight boot does not count as open
+    seen, g.X = peeks(g), raw
+    k = np.isin(man.part[man.F].max(1), [PARTS.index(p) for p in ends])
+    area = np.linalg.norm(face_normals(man.V, man.F[k], unit=False), axis=1) / 2
+    g.fit["open"] = round(float(np.minimum(seen[k], area).sum() / area.sum()), 2)
+    return [PARTS.index(p) for p in ends] if g.fit["open"] < 0.14 else []
 
 
 def settle(g):
@@ -733,11 +914,18 @@ def settle(g):
     g.links = layers(g.X, g.Fw)
     _, N, _ = S.signed(g.X)
     low = np.einsum("ij,ij->i", N, vertex_normals(g.X, g.Fw)) < -0.2                                           # what is left of the lining stays below the outer cloth, and so does new cloth behind a gap
-    low[g.Fw[g.mat >= NEW]] = True
+    low |= made(g) >= 0
     g.clear = np.where(low, 0.35, 1.0) * CLEAR.get(g.slot, 0.004)
+    if getattr(g, "skirt", False):
+        g.stack = other_layer(g, DEEP, -1)                                                                    # which layer lies above which, as the garment was made
     man, near = mannequin(), skin_samples()[0]
     g.free = ~np.isin(man.part[man.F[near.tri[g.anchor]]].max(1), g.replaces)                               # points at a replaced hand or foot are never pushed
+    if getattr(g, "skirt", False):
+        g.X = push_out(g.X, g.Fw, tube(), g.clear, g.links)
     g.X = push_out(g.X, g.Fw, S, g.clear, g.links, active=g.free)
+    if getattr(g, "skirt", False):
+        g.X = together(g, raw, g.X)[0]
+    g.X = ride(g, g.X, g.W, 1.0, behind(g))[0]
     g.height = S.signed(g.X)[0]
     return raw
 
@@ -776,7 +964,7 @@ def shape(g, wish=None):
     g.replaces = replaced(g) if wish.get("replace") is None else [PARTS.index(p) for p in ENDS.get(g.slot, ()) if wish["replace"]]
     raw = settle(g)
     if g.slot in ("Upper", "Lower"):
-        bad = flaps(g, raw)
+        bad = flaps(g, raw) | ragged(g)
         if bad.any():
             g.X = raw
             keep_faces(g, ~bad)
@@ -787,7 +975,11 @@ def shape(g, wish=None):
             patch(g, more=found)
             if g.patched > before:
                 pattern(g)
-                settle(g)
+                raw, bad = settle(g), ragged(g)
+                if bad.any():
+                    g.X = raw
+                    keep_faces(g, ~bad)
+                    settle(g)
             else:
                 g.X = settled
     return g
@@ -843,13 +1035,18 @@ def lift(g, X, S, clear, extra):
     if extra.max() <= 0:
         return X
     s, N, _ = S.signed(X)
+    return X + N * above(g, np.clip(clear + extra - s, 0, extra) * g.free)[:, None]
+
+
+def above(g, x):
+    """the largest value around every spot of skin, softened. Everything above the same spot gets the same one, so layers keep their order"""
     far = np.zeros(len(skin_samples()[0].p))
-    np.maximum.at(far, g.anchor, np.clip(clear + extra - s, 0, extra) * g.free)
+    np.maximum.at(far, g.anchor, x)
     i, near = beside()
     far = np.where(near, far[i], 0).max(1)
     for _ in range(6):
         far = (far[i] * near).sum(1) / near.sum(1)
-    return X + N * far[g.anchor][:, None]
+    return far[g.anchor]
 
 
 _beside = None
@@ -865,11 +1062,14 @@ def beside():
     return _beside
 
 
-def riders(g, deep=0.006):
-    """points just below another layer of the same garment, for example a lining near its hem or the inner edge of a button flap: (points, triangles above them, place on the triangle, side, how far below)"""
-    N = body_surface().signed(g.X)[1]
-    t, f = Rays(g.X, g.Fw).hit(g.X + 1e-5 * N, N, deep)[:2]
-    v = np.where(np.isfinite(t))[0]
+def other_layer(g, deep, way):
+    """points with another layer of the same garment above (way = 1) or below them (way = -1), not further away than deep: (points, triangles of that layer, place on the triangle, side of the triangle that looks away from the point, distance)"""
+    N = way * (tube().depth(g.X)[1] if getattr(g, "skirt", False) else body_surface().signed(g.X)[1])         # between the legs the closest skin lies sideways, a skirt looks forwards there
+    new = made(g) >= 0                                                                                         # new cloth behind a gap is no layer: nothing rides on it
+    own = np.where(~new[g.Fw].any(1))[0]
+    t, f = Rays(g.X, g.Fw[own]).hit(g.X + 1e-5 * N, N, deep)[:2]
+    f = own[np.maximum(f, 0)]
+    v = np.where(np.isfinite(t) & ~new)[0]
     A = adjacency(len(g.X), g.Fw).tocsr() + sp.eye(len(g.X)).tocsr()
     near = np.stack([np.asarray(A[v, g.Fw[f[v], i]]).ravel() for i in range(3)]).any(0)                       # the cloth right around a point is not another layer
     v = v[~near]
@@ -881,15 +1081,65 @@ def riders(g, deep=0.006):
     bar = np.clip(bar, 0, 1)
     side = np.where(np.einsum("ij,ij->i", n, N[v]) > 0, 1.0, -1.0)
     low = side * np.einsum("ij,ij->i", p - g.X[v], n) / np.sqrt(np.maximum(area, 1e-18))
-    k = (low > 2e-5) & (np.abs(g.W[v] - np.einsum("ij,ijk->ik", bar, g.W[g.Fw[f]])).sum(1) < 0.3)              # the left front of a coat does not ride on the right one: they follow different legs
-    return v[k], f[k], (bar / np.maximum(bar.sum(1, keepdims=True), 1e-9))[k], side[k], np.minimum(low[k], 0.0015)
+    k = low > 2e-5
+    if not getattr(g, "skirt", False):                                                                         # the left front of a coat does not ride on the right one: they follow different legs
+        k &= np.abs(g.W[v] - np.einsum("ij,ijk->ik", bar, g.W[g.Fw[f]])).sum(1) < 0.3
+    return v[k], f[k], (bar / np.maximum(bar.sum(1, keepdims=True), 1e-9))[k], side[k], low[k]
 
 
-def ride(g, X, W, size=1.0):
-    """these points move with the layer above them and stay below it"""
-    if not hasattr(g, "riders"):
-        g.riders = riders(g)
-    v, f, bar, side, low = g.riders
+def together(g, X0, X1, W=None):
+    """Leather strips over a skirt: when the garment moves from X0 to X1, the upper layer goes along with the layer below it, like a sticker on a cushion. So it stays above it, keeps its distance and follows the same bones"""
+    v, f, bar, side, low = g.stack
+    if not len(v):
+        return X1, W
+    at = lambda x: np.einsum("ij,ijk->ik", bar, x[g.Fw[f]])
+    D, known = averaging(adjacency(len(X0), g.Fw)), np.zeros((len(X0), 1), bool)
+    known[v] = True
+
+    def add(x, new):
+        """the points above another layer change to new, the rest of their layer goes along"""
+        more = np.zeros_like(x)
+        more[v] = new - x[v]
+        for _ in range(12):
+            more = np.where(known, more, D @ more)
+        return x + more
+
+    unit = lambda x: x / np.maximum(np.linalg.norm(x, axis=1, keepdims=True), 1e-9)
+    off, a = X0[v] - at(X0), unit(at(vertex_normals(X0, g.Fw)))
+    for _ in range(3):                                                                                         # front of a strip, back of the strip, cloth below it
+        b = unit(at(vertex_normals(X1, g.Fw)))
+        c, w = np.einsum("ij,ij->i", a, b)[:, None], np.cross(a, b)
+        turned = off * c + np.cross(w, off) + w * np.einsum("ij,ij->i", w, off)[:, None] / np.maximum(1 + c, 0.1)
+        X1 = add(X1, at(X1) + turned)
+        W = None if W is None else np.maximum(add(W, at(W)), 0)
+    return X1, W
+
+
+def behind(g, deep=0.03):
+    """new cloth behind a gap: its points under the edge of the gap, with the cloth they have to stay below. Same form as other_layer"""
+    v = np.where(made(g) >= 0)[0]
+    own = np.where(~np.isin(g.Fw, v).any(1) & (getattr(g, "shown", np.ones(len(g.Fw))) > 0))[0]
+    if not len(v) or not len(own):
+        return np.zeros(0, int), np.zeros(0, int), np.zeros((0, 3)), np.zeros(0), np.zeros(0)
+    N = body_surface().signed(g.X[v])[1]
+    t, f = Rays(g.X, g.Fw[own]).hit(g.X[v] - deep * N, N, 2 * deep)
+    k = np.isfinite(t)
+    v, N, f = v[k], N[k], own[f[k]]
+    T, p = g.X[g.Fw[f]], g.X[v] + (t[k] - deep)[:, None] * N
+    n = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0])
+    bar = np.stack([np.einsum("ij,ij->i", np.cross(T[:, (i + 2) % 3] - T[:, (i + 1) % 3], p - T[:, (i + 1) % 3]), n) for i in range(3)], 1)
+    bar = np.maximum(bar, 0)
+    return v, f, bar / np.maximum(bar.sum(1, keepdims=True), 1e-18), np.where(np.einsum("ij,ij->i", n, N) > 0, 1.0, -1.0), np.full(len(v), 0.0015)
+
+
+def ride(g, X, W, size=1.0, riders=None):
+    """points just below another layer, for example a lining near its hem or the inner edge of a button flap, move with that layer and stay below it"""
+    if riders is None and not hasattr(g, "riders"):
+        a, b = other_layer(g, 0.006, 1), behind(g)
+        k = ~np.isin(a[0], b[0])
+        g.riders = [np.concatenate([p[k], q]) for p, q in zip(a, b)]
+    v, f, bar, side, low = g.riders if riders is None else riders
+    low = np.minimum(low, 0.0015)
     if len(v):
         T = g.Fw[f]
         for _ in range(2):                                                                                     # twice, because a layer can itself lie below another one
@@ -899,6 +1149,25 @@ def ride(g, X, W, size=1.0):
             X[v] -= np.maximum(np.einsum("ij,ij->i", X[v] - p, n) + low * size, 0)[:, None] * n
             W[v] = np.einsum("ij,ijk->ik", bar, W[T])
     return X, W
+
+
+def head_of(h):
+    """the head of a hero as a helmet sees it, see skull()"""
+    if not hasattr(h, "skull"):
+        h.skull = skull(h.Vw, h.Fgood[(h.Ww[:, BONES.index("Head")] > 0.5)[h.Fgood].all(1)], h.J["Head"], np.cbrt(h.size) * np.cbrt(h.height / 1.75) ** 2)
+    return h.skull
+
+
+def hair(g, h, f):
+    """triangles of the hero that would stick out of a helmet: they are left out"""
+    out = np.zeros(len(h.F), bool)
+    if hasattr(f, "middle"):
+        k = np.where((h.W[:, BONES.index("Head")] > 0.5)[h.F].all(1))[0]
+        d = h.V[h.F[k]] - f.middle
+        far = np.linalg.norm(d, axis=2)
+        t = Rays(f.X, g.Fw).hit(np.tile(f.middle, (3 * len(k), 1)), (d / np.maximum(far, 1e-9)[:, :, None]).reshape(-1, 3))[0].reshape(-1, 3)
+        out[k] = np.isfinite(t).all(1) & (far > t - 0.004 * h.size).any(1)
+    return out
 
 
 def carry(g, h, extra=0.0):
@@ -915,12 +1184,19 @@ def carry(g, h, extra=0.0):
         d = S.tree.query(g.X)[0]
         near = d <= np.percentile(d, 20)
         f.X = base + at(h.T - h.base)[near].mean(0)
+        if hasattr(g, "hollow"):                                                                              # a helmet gets the size of this head
+            (p, k, middle), head = g.hollow, head_of(h)
+            raw = (g.X - middle) / k + p                                                                      # with everything the user has adjusted
+            p, k = slip_on((g.raw - middle) / k + p, g.Fw, head) or (p, k * h.size)
+            f.middle, f.X = head[0], (raw - p) * k + head[0]
         bone = BONES[int(g.W[0].argmax())]
         f.JI = np.zeros((len(g.X), 4), int)
         f.JI[:, 0] = h.found[bone] if bone in h.found else h.S.parent[h.found["Neck"]]
         f.JW = np.eye(4)[np.zeros(len(g.X), int)]
         return f
     f.X = base + g.cloth.drape(at(h.T - h.base))
+    if getattr(g, "skirt", False):                                                                            # a skirt spans creases of the body and does not follow them
+        f.X = push_out(hang(g, h, f.X), g.Fw, tube(h), g.clear * h.size + extra, g.links, most=0.15)
     f.X = lift(g, f.X, solid(h, g.slot), g.clear * h.size, extra)
     f.X = push_out(f.X, g.Fw, solid(h, g.slot), g.clear * h.size + extra, g.links, active=g.free)
     W = np.maximum(g.cloth.drape(at(h.TW)), 0)
@@ -938,6 +1214,14 @@ def carry(g, h, extra=0.0):
             arm = below_bone(h.S, h.found.get(s + "Shoulder", h.found[s + "Arm"]))
             W[:, chest] += W[:, arm].sum(1) * ring
             W[:, arm] *= (1 - ring)[:, None]
+    if g.slot == "Feet" and named(g, "greave", "shinguard"):                                                  # a knee plate keeps its shape: it turns halfway with the knee and does not bend around it like cloth
+        for s in ("Left", "Right"):
+            thigh, shin = h.found[s + "UpLeg"], h.found[s + "Leg"]
+            more = np.maximum(W[:, thigh] - W[:, shin], 0) / 2
+            W[:, thigh] -= more
+            W[:, shin] += more
+    if getattr(g, "skirt", False):
+        f.X, W = together(g, g.X, f.X, W)
     f.X, W = ride(g, f.X, W, h.size)
     f.JI = np.argsort(-W, 1)[:, :4]
     f.JW = np.take_along_axis(W, f.JI, 1)

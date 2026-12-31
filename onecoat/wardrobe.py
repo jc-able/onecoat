@@ -130,14 +130,15 @@ def dress(stage, g, looser=0.0):
     """one garment on one hero, checked in motion and repaired"""
     h = stage.h
     if g.slot in garment.BETA:
-        f, nothing = fit.carry(g, h), np.zeros(len(h.F), bool)
-        f.check, f.off = dict(pierced=0.0, holes=0.0, rounds=[(0.0, 0.0)], worst=(0, 0, 0)), np.zeros(len(g.F), bool)
-        stage.locked = nothing
-        return f, nothing
+        f = fit.carry(g, h)
+        hide = fit.hair(g, h, f)
+        f.check, f.off = dict(pierced=0.0, holes=0.0, crumpled=0.0, rounds=[(0.0, 0.0)], worst=(0, 0, 0)), np.zeros(len(g.F), bool)
+        stage.locked = np.zeros(len(h.F), bool)
+        return f, hide
     f = fit.carry(g, h, looser)
     hide = stage.hidden_skin(g, f)
     hide, f, r, log = check.repair_alone(stage, g, f, hide, lambda extra: fit.carry(g, h, looser + extra))
-    f.check, f.off = dict(pierced=round(float(r["pierced"]), 3), holes=round(float(r["holes"]), 3), rounds=log, worst=r["worst"]), check.through(stage, g, f)
+    f.check, f.off = dict(pierced=round(float(r["pierced"]), 3), holes=round(float(r["holes"]), 3), crumpled=round(check.crumpled(g, f), 1), rounds=log, worst=r["worst"]), check.through(stage, g, f)
     return f, hide
 
 
@@ -145,6 +146,8 @@ def step_outfit(project, out, report, name, path, opts, clothes, wishes):
     """one hero with everything: fits, checks, repairs, hides, writes the files for the game and the pictures for the report"""
     t = time.time()
     h, _ = make_hero(project, name, path, opts)
+    if clip_names(h)["idle"] == "Stand":
+        h.clips.setdefault("Stand", stand(h))                                                                 # checked like all the other animations
     G = {n: make_garment(project, n, p, wishes.get(n, {}))[0] for n, p in clothes.items()}
     stage = motion.Stage(h)
     F, skin, locked, order = {}, {}, {}, motion.order(G)
@@ -153,20 +156,20 @@ def step_outfit(project, out, report, name, path, opts, clothes, wishes):
         locked[n] = stage.locked
     for a, b in order:
         if G[a].slot in ("Upper", "Lower"):
-            X = motion.tuck(h, G, F, a, b)
+            X = motion.tuck(stage, G, F, a, b, skin[a] | skin[b])
             if X is not None:
                 F[a].tuck = getattr(F[a], "tuck", {}) | {b: X}
-    below, pairs = motion.under(h, G, F, skin, order), {}
+    below, pairs = motion.under(stage, G, F, skin, order), {}
     for a, b in list(below):
-        below[a, b], log = check.repair_pair(stage, (G[a], G[b]), (motion.tucked(F[a], [b]), F[b]), (skin[a], skin[b]), (locked[a], locked[b]), below[a, b])
+        below[a, b], log = check.repair_pair(stage, (G[a], G[b]), (motion.tucked(F[a], [b]), F[b]), (skin[a], skin[b]), (locked[a], locked[b]), below[a, b], stage.stay.get((a, b)))
         pairs[a, b] = log
     entry = dict(name=name, file=f"{name}/{name}.glb", height=round(float(h.height), 3), **clip_names(h), hidden={}, items={})
     group, entry["hidden"] = motion.groups(skin, len(h.F))
-    clips = dict(h.clips)
-    if entry["idle"] == "Stand":
-        clips["Stand"] = stand(h)
+    stage.arms = motion.arm_room(h, G, F)
+    if stage.arms:
+        entry["arms"] = dict(bones=[h.S.names[h.found[s + "Arm"]] if s + "Arm" in h.found else "" for s in ("Left", "Right")], turn=stage.arms)
     folder = Path(out) / "wardrobe" / name
-    write(folder / f"{name}.glb", h.S, "Body", h.V, h.F, h.UV, vertex_normals(h.Vw, h.Fgood)[h.inv], h.mat, h.materials, name, h.JI4, h.JW4, group, clips)
+    write(folder / f"{name}.glb", h.S, "Body", h.V, h.F, h.UV, vertex_normals(h.Vw, h.Fgood)[h.inv], h.mat, h.materials, name, h.JI4, h.JW4, group, h.clips)
     checks = {}
     for n, g in G.items():
         f = F[n]
@@ -174,7 +177,8 @@ def step_outfit(project, out, report, name, path, opts, clothes, wishes):
         shapes = {b: (X[g.inv], vertex_normals(X, g.Fw)[g.inv]) for b, X in getattr(f, "tuck", {}).items()}
         k = ~f.off
         write(folder / f"{n}.glb", h.S, n, f.X[g.inv], g.F[k], g.UV, vertex_normals(f.X, g.Fw)[g.inv], g.mat[k], g.materials, n, f.JI[g.inv], f.JW[g.inv], group[k], shapes=shapes)
-        checks[n] = dict(pierced=f.check["pierced"], holes=f.check["holes"], before=f.check["rounds"][0], rating="beta" if g.slot in garment.BETA else check.rating(f.check["pierced"], f.check["holes"]))
+        numbers = {k: f.check[k] for k in ("pierced", "holes", "crumpled")}
+        checks[n] = dict(**numbers, before=f.check["rounds"][0], rating="beta" if g.slot in garment.BETA else check.rating(**numbers))
         entry["items"][n] = dict(file=f"{name}/{n}.glb", hidden=hid, rating=checks[n]["rating"]) | (dict(tuck={b: i for i, b in enumerate(shapes)}) if shapes else {})
     pictures(report, stage, G, F, skin, below, pairs)
     return dict(name=name, entry=entry, seconds=round(time.time() - t, 1), checks=checks, pairs=[dict(inner=a, outer=b, pierced=x["left"][0], holes=x["left"][1], before=round(sum(x["first"]), 3), rating=check.rating(*x["left"])) for (a, b), x in pairs.items()])
@@ -190,7 +194,7 @@ def show(stage, worn, moment, view, F, skin, below, G):
     off = np.zeros(len(h.F), bool)
     for n in worn:
         off |= skin[n]
-    M = stage.M[moment]
+    M = motion.arms_out(h, stage.M[moment], motion.spread(getattr(stage, "arms", {}), stage.names[moment], worn))
     B = motion.pose(h.V, h.JI, h.JW, M)
     meshes = [dict(V=B, F=h.F[~off & (h.mat == i)], UV=h.UV, **surface(h.materials[i], x)) for i, x in enumerate(h.tex)]
     for n in worn:

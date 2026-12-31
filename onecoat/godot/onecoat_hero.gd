@@ -32,6 +32,8 @@ var _rig: Node                                      # the loaded hero scene
 var _body: MeshInstance3D
 var _choice := {}                                   # slot -> item name, everything that was picked
 var _worn := {}                                     # item name -> MeshInstance3D that is on the hero now
+var _arms: ArmRoom
+var _arms_move: Tween
 
 static var _catalog := {}
 static var _scenes := {}                            # file name -> loaded scene
@@ -104,7 +106,9 @@ func load_hero(new_name: String) -> bool:
 		push_error("OneCoat: %s%s has no skeleton or no body." % [WARDROBE, found.file])
 		skeleton = null
 		return false
+	_make_arm_room(found.get("arms", {}).get("bones", []))
 	if player:
+		player.current_animation_changed.connect(func(_clip: String) -> void: _spread_arms())
 		for anim in player.get_animation_list():
 			player.get_animation(anim).loop_mode = Animation.LOOP_LINEAR
 		if not player.has_animation(clip):
@@ -127,6 +131,7 @@ func play(anim_name: String, blend := 0.2) -> void:
 		push_warning("OneCoat: %s has no animation '%s'. Animations: %s" % [hero_name, anim_name, ", ".join(animations())])
 	elif player.current_animation != clip:
 		player.play(clip, blend)
+	_spread_arms(blend)
 
 
 ## The animation with this name, or the one that comes closest: "walking" also finds "walking_man". "" if there is none.
@@ -221,6 +226,7 @@ func _dress() -> void:
 	_hide_covered(_body, info.get("hidden", {}))
 	for item: String in _worn:
 		_hide_covered(_worn[item], info.items[item].get("hidden", {}), info.items[item].get("tuck", {}))
+	_spread_arms()
 	outfit_changed.emit()
 
 
@@ -354,3 +360,50 @@ static func _load_scene(file: String) -> PackedScene:
 static func _find(root: Node, type: String) -> Node:
 	var found := root.find_children("*", type, true, false)
 	return found[0] if found.size() > 0 else null
+
+
+# ---------------------------------------------------------------- room for the arms
+
+# Swings the arms out sideways from the shoulder, after the animation has moved them.
+class ArmRoom extends SkeletonModifier3D:
+	var bones := PackedInt32Array()                 # left and right upper arm
+	var angles := Vector2.ZERO                      # degrees
+
+	func _process_modification() -> void:
+		var body := get_skeleton()
+		for i in bones.size():
+			if bones[i] < 0 or is_zero_approx(angles[i]):
+				continue
+			var out := deg_to_rad(angles[i]) * signf(body.get_bone_global_rest(bones[i]).origin.x)
+			var arm := body.get_bone_global_pose(bones[i])
+			arm.basis = Basis(Vector3.BACK, out) * arm.basis
+			body.set_bone_global_pose(bones[i], arm)
+
+
+func _make_arm_room(names: Array) -> void:
+	_arms = null
+	if names.is_empty():
+		return
+	_arms = ArmRoom.new()
+	for bone: String in names:
+		_arms.bones.append(maxi(skeleton.find_bone(bone), skeleton.find_bone(bone.replace(":", "_"))))
+	skeleton.add_child(_arms)
+
+
+# The animations are the same for every body, so wide hips and wide clothes get in the way of the arms.
+# wardrobe.json says for every animation and every item how far they have to swing out.
+func _spread_arms(seconds := 0.2) -> void:
+	if _arms == null:
+		return
+	var wish := Vector2.ZERO
+	var table: Dictionary = info.arms.get("turn", {}).get(current_animation(), {})
+	for item: String in [""] + _worn.keys():        # "" = the hero alone
+		var turn: Array = table.get(item, [0.0, 0.0])
+		wish = wish.max(Vector2(turn[0], turn[1]))
+	if _arms_move:
+		_arms_move.kill()
+	if seconds <= 0.0 or not is_inside_tree():
+		_arms.angles = wish
+	else:
+		_arms_move = create_tween()
+		_arms_move.tween_property(_arms, "angles", wish, seconds)

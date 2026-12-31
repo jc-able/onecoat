@@ -33,6 +33,7 @@ def attempt(slot, wish, pierced, holes):
 
 def places(r):
     """everything that is not green, the worst first. The same problem on several heroes is one entry"""
+    from .check import CRUMPLED
     out, slot = {}, {i["name"]: i["slot"] for i in r["data"]["items"]}
     wish = {n: c.get("wish", {}) for n, c in r["clothes"].items()}
     for h, x in r["heroes"].items():
@@ -49,11 +50,15 @@ def places(r):
         much, hero, c = max(found, key=lambda t: t[0])
         if b is None:
             text, options = attempt(slot[a], wish[a], c["pierced"], c["holes"])
-            change = a
+            change, bad = a, max(q["crumpled"] for _, _, q in found)
+            if bad > CRUMPLED:
+                hero, c = next((h, q) for _, h, q in found if q["crumpled"] == bad)
+                text = f"The cloth is torn or crumpled ({bad:.0f} % of it), so the program misunderstood this garment. Compare it with the model from Meshy: is it in the right slot, whole and only one piece?"
         else:
             text, change, options = f"{a} comes through {b} a little.", b, bigger(wish[b], 1.05) if slot[b] in ("Feet", "Hands") else looser(wish[b], 8)
-        todo.append(dict(rating=c["rating"], item=a, **(dict(together_with=b) if b else {}), clipping_percent=round(much, 2), worst_hero=hero, heroes=[h for _, h, _ in sorted(found, key=lambda t: -t[0])], what=text,
-                         try_first=f'onecoat adjust "{r["project"]}" {change} {options} --build', picture=f"pictures/{hero}__{a}" + (f"__{b}" if b else "") + ".jpg"))
+        torn = b is None and bad > CRUMPLED
+        todo.append(dict(rating=c["rating"], item=a, **(dict(together_with=b) if b else {}), **(dict(crumpled_percent=bad) if torn else {}), clipping_percent=round(much, 2), worst_hero=hero, heroes=[h for _, h, _ in sorted(found, key=lambda t: -t[0])], what=text,
+                         try_first=f'onecoat look "{r["project"]}" --model {a} -o download.png' if torn else f'onecoat adjust "{r["project"]}" {change} {options} --build', picture=f"pictures/{hero}__{a}" + (f"__{b}" if b else "") + ".jpg"))
     for n, c in r["clothes"].items():
         asks, t = list(c.get("fit", {}).get("asks", [])), c.get("fit", {}).get("to_front")
         if t:
@@ -95,12 +100,12 @@ def write(folder, r):
             if d["rating"] == "question":
                 o.append(f"<div class=note>{dot('question')}{name}: {e(d['what'])}<br>If not: <code>{e(d['if_not'])}</code><img loading=lazy src='{e(d['picture'])}'></div>")
                 continue
-            o.append(f"<div class=note>{dot(d['rating'])}{name}: {e(d['what'])} Worst on {e(d['worst_hero'])} ({d['clipping_percent']} %), {len(d['heroes'])} of {many(len(heroes), 'hero', 'heroes')}.<br>Try: <code>{e(d['try_first'])}</code><img loading=lazy src='{e(d['picture'])}'></div>")
+            o.append(f"<div class=note>{dot(d['rating'])}{name}: {e(d['what'])} Worst on {e(d['worst_hero'])} ({d.get('crumpled_percent', d['clipping_percent'])} %), {len(d['heroes'])} of {many(len(heroes), 'hero', 'heroes')}.<br>Try: <code>{e(d['try_first'])}</code><img loading=lazy src='{e(d['picture'])}'></div>")
     for i in clothes:
         o.append(f"<h2 id='{e(i['name'])}'>{e(i['name'])}</h2>" + "".join(f"<div class=note>{e(t)}</div>" for t in r["clothes"][i["name"]]["notes"]))
         for h in heroes:
             q = r["heroes"][h["name"]]["checks"][i["name"]]
-            o.append(f"<div class=card>{dot(q['rating'])}<b>{e(h['name'])}</b> <small>front, back, moving, worst moment. Pierced {q['pierced']} %, holes {q['holes']} %</small><img loading=lazy src='pictures/{e(h['name'])}__{e(i['name'])}.jpg'></div>")
+            o.append(f"<div class=card>{dot(q['rating'])}<b>{e(h['name'])}</b> <small>front, back, moving, worst moment. Pierced {q['pierced']} %, holes {q['holes']} %, crumpled {q['crumpled']} %</small><img loading=lazy src='pictures/{e(h['name'])}__{e(i['name'])}.jpg'></div>")
     (folder / "report.html").write_text("\n".join(o) + "</main>", "utf-8")
     return todo
 

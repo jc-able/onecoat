@@ -5,7 +5,7 @@
 | Part | What it is |
 |---|---|
 | `wardrobe/` | made by `onecoat build`, **replaced by every build**, never edit it by hand |
-| `wardrobe/wardrobe.json` | all heroes, clothes, animations, and what has to be hidden below what |
+| `wardrobe/wardrobe.json` | all heroes, clothes, animations, what has to be hidden below what, and how far the arms have to swing out |
 | `onecoat_hero.gd` | the hero that can change clothes, the only script another game needs |
 | `app/` | dressing room, playground, a character that walks and runs. Free to change: files the person changed are never overwritten, the build names them |
 | `addons/onecoat/` | the panel **OneCoat** in the editor: fit all clothes again, open the report and the folders |
@@ -29,6 +29,7 @@ hero.play("walking")
 - `wear("Upper_Red_Coat")` puts one garment on and takes the old one off, `take_off("Upper")` removes it, `outfit()` returns everything for a save game, and the signal `outfit_changed` tells when to update an icon.
 - `OneCoatHero.catalog()` returns the content of `wardrobe.json` for a shop or an inventory.
 - Every garment uses the hero's own skeleton, so every animation of the hero moves all clothes. There is nothing to animate twice.
+- Meshy's animations are the same for every body. Where wide hips or a wide skirt get in the way, `OneCoatHero` swings the arms out a little, on top of the animation. The angles were measured by the build, for every animation that was in the hero's folder. An animation you add later in Godot plays as it is.
 - For an exported game add `*.json` under *Export > Resources > Filters to export non-resource files*, otherwise the wardrobe is empty.
 
 ## Pictures for checking

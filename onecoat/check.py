@@ -5,11 +5,12 @@ import numpy as np
 from numba import njit
 
 from .draw import View
-from .garment import skin_samples
+from .fit import body_surface
 from .geo import *
 from .hero import PARTS, mannequin
-from .motion import pose
+from .motion import part_of_garment, pose
 
+CRUMPLED = 8                                                             # percent of the cloth. Good fits stay below 4
 PIXEL = 0.005                                                            # metres
 NEAR = 0.045                                                             # deeper than this is not a pierced cloth, but another part of the body
 APART = 0.16                                                             # spots further apart on the body than this only pass in front of each other
@@ -62,10 +63,11 @@ def cameras(height):
 class Layer:
     """positions in every moment, triangles, body part of every triangle"""
 
-    def __init__(self, V, F, part, on, gone=None):
-        """on: triangles that are drawn, gone: triangles that are replaced by a garment (their absence is no hole)"""
+    def __init__(self, V, F, part, on, gone=None, inner=None):
+        """on: triangles that are drawn, gone: triangles that are replaced by a garment (their absence is no hole), inner: triangles that look towards the body, for example an insole. Skin in front of them is no clipping"""
         self.V, self.F, self.part, self.on = V, np.asarray(F, np.int64), part, on
         self.gone = np.zeros(len(F), bool) if gone is None else gone
+        self.inner = np.zeros(len(F), bool) if inner is None else inner
 
 
 def film(layers, cams, order, moments=None, natural=0.0, first=0):
@@ -73,15 +75,24 @@ def film(layers, cams, order, moments=None, natural=0.0, first=0):
     n = [len(l.F) for l in layers]
     start = np.r_[0, np.cumsum(n)]
     total = start[-1]
-    good, bad, deep, hole = np.zeros(total), np.zeros(total), np.zeros(total), np.zeros(total)
+    good, bad, deep, hole, miss, poke = (np.zeros(total) for _ in range(6))
     of = np.repeat(np.arange(len(layers)), n)
     part = np.concatenate([l.part for l in layers])
     on = np.concatenate([l.on for l in layers])
     below = np.array([[order(a, b) for b in range(len(layers))] for a in range(len(layers))])
-    replaced = np.concatenate([l.gone for l in layers])
+    replaced, inner = np.concatenate([l.gone for l in layers]), np.concatenate([l.inner for l in layers])
     home = np.concatenate([l.V[0][l.F].mean(1) for l in layers])                                              # place on the body in the rest pose
+    way = np.concatenate([face_normals(l.V[0], l.F) for l in layers])
     seen, open_body = 0, 0
     worst = (0, 0, 0)
+
+    def through(a, b, gap):
+        """does triangle a, seen in front of triangle b, come through it?"""
+        x = below[of[a], of[b]] & ~inner[b] & (gap < NEAR) & (gap > 0) & (np.isin(part[a], ARMS) == np.isin(part[b], ARMS)) & (SIDE[part[a]] * SIDE[part[b]] >= 0)      # one leg in front of the other is no clipping
+        x[x] = np.linalg.norm(home[a[x]] - home[b[x]], axis=1) < APART                                        # and neither is a thigh in front of the shin of a bent leg
+        x[x] = np.einsum("ij,ij->i", way[a[x]], way[b[x]]) > 0.2                                              # skin that comes through a cloth looks the same way as the cloth. An ankle above the edge of a sole does not
+        return x & (of[a] >= first)
+
     for m in (range(len(layers[0].V)) if moments is None else moments):
         for k, cam in enumerate(cams):
             H, W = cam.H, cam.W
@@ -100,9 +111,8 @@ def film(layers, cams, order, moments=None, natural=0.0, first=0):
             a, b, gap = np.abs(i1[full]) - 1, np.abs(i2[full]) - 1, (z2 - z1)[full]
             front = (i1[full] > 0) & (i2[full] > 0) & (b >= 0)
             b = np.maximum(b, 0)
-            pierced = front & below[of[a], of[b]] & (gap < NEAR) & (gap > 0.0004) & (np.isin(part[a], ARMS) == np.isin(part[b], ARMS)) & (SIDE[part[a]] * SIDE[part[b]] >= 0)      # one leg in front of the other is no clipping
-            pierced[pierced] = np.linalg.norm(home[a[pierced]] - home[b[pierced]], axis=1) < APART             # and neither is a thigh in front of the shin of a bent leg
-            pierced &= of[a] >= first
+            pierced = front.copy()
+            pierced[front] = through(a[front], b[front], gap[front])
             np.add.at(good, a[~pierced & (i1[full] > 0)], 1)
             np.add.at(bad, a[pierced], 1)
             np.maximum.at(deep, b[pierced], gap[pierced])
@@ -116,16 +126,21 @@ def film(layers, cams, order, moments=None, natural=0.0, first=0):
                 cloth_ok = np.where(front_now, (seen_now > 0) | (far > NEAR), (i1[gone] == 0) | (far > THICK))      # cloth may be left out below other cloth, as long as nobody looks inside or at skin through it
                 covered = replaced[c] | np.where(of[c] == 0, skin_ok, cloth_ok)
                 np.add.at(hole, c[~covered], 1)
+                s = np.maximum(s, 0)
+                again = front_now & through(c, s, far)                                                        # what would be if it were there: it would come through, or one would see it as one should
+                np.add.at(poke, c[again], 1)
+                np.add.at(miss, c[~again & ~replaced[c]], 1)
             if pierced.sum() > worst[0]:
                 worst = int(pierced.sum()), m, k
     cut = lambda x: [x[start[i]:start[i + 1]] for i in range(len(layers))]
-    return dict(holes_of=[100 * x.sum() / max(seen, 1) for x in cut(hole)], good=cut(good), bad=cut(bad), deep=cut(deep), hole=cut(hole), seen=int(seen), worst=worst, pierced=100 * bad.sum() / max(seen, 1), holes=100 * max(hole.sum() / max(seen, 1), open_body / max(seen, 1) - natural, 0), open=open_body / max(seen, 1))
+    return dict(holes_of=[100 * x.sum() / max(seen, 1) for x in cut(hole)], good=cut(good), bad=cut(bad), deep=cut(deep), hole=cut(hole), miss=cut(miss), poke=cut(poke), seen=int(seen), worst=worst, pierced=100 * bad.sum() / max(seen, 1), holes=100 * max(hole.sum() / max(seen, 1), open_body / max(seen, 1) - natural, 0), open=open_body / max(seen, 1))
 
 
-def part_of_garment(g):
-    man = mannequin()
-    S = skin_samples()[0]
-    return man.part[man.F[S.tri[g.anchor[g.Fw[:, 0]]]]].max(1)
+def inner(g):
+    """triangles of a garment that look towards the body: an insole, the inside of a collar"""
+    if not hasattr(g, "inner"):
+        g.inner = np.einsum("ij,ij->i", body_surface().signed(g.X[g.Fw].mean(1))[1], face_normals(g.X, g.Fw)) < -0.3
+    return g.inner
 
 
 def part_of_hero(h):
@@ -152,7 +167,7 @@ def repair_alone(stage, g, f, hide, refit, rounds=2):
     part, extra, log = part_of_garment(g), np.zeros(len(g.X)), []
     first, most, best = f.X, 0.006 * h.size, None                                                             # a repair must not be seen: a hint of clipping in one moment is better than a dent that is always there
     for r in range(rounds + 1):
-        r1 = film([Layer(stage.body, h.Fw, h.part, ~hide, locked), Layer(stage.garment(f), g.Fw, part, np.ones(len(g.Fw), bool))], cams, lambda a, b: a == 0 and b == 1, natural=natural(stage, cams))
+        r1 = film([Layer(stage.body, h.Fw, h.part, ~hide, locked), Layer(stage.garment(f), g.Fw, part, np.ones(len(g.Fw), bool), inner=inner(g))], cams, lambda a, b: a == 0 and b == 1, natural=natural(stage, cams))
         log.append((round(float(r1["pierced"]), 3), round(float(r1["holes"]), 3)))
         if best is None or sum(log[-1]) < best[0]:                                                            # another round is not always better
             best = sum(log[-1]), hide, f, r1
@@ -170,7 +185,24 @@ def repair_alone(stage, g, f, hide, refit, rounds=2):
             f = refit(extra)
             step = f.X - first
             f.X = first + step * np.minimum(1, 1.35 * most / np.maximum(np.linalg.norm(step, axis=1), 1e-9))[:, None]
-    return *best[1:], log
+    hide, f, q = best[1:]
+    more = [q]
+    if stage.body_between:
+        more.append(film([Layer(stage.body_between, h.Fw, h.part, ~hide, locked), Layer(stage.garment(f, True), g.Fw, part, np.ones(len(g.Fw), bool), inner=inner(g))], cams[1:8:2] + cams[9:11], lambda a, b: a == 0 and b == 1))
+    gone = peeks(more, 0) & ~hide
+    q["pierced"] = without(q, 0, gone)
+    return hide | gone, f, q, log
+
+
+def peeks(films, layer):
+    """what only ever comes through and is never seen as it should be. It can be left out, however small it is: dark trousers show through a light coat"""
+    good, bad, hole = (sum(q[k][layer] for q in films) for k in ("good", "bad", "hole"))
+    return (bad >= 1) & (good <= 0.1 * bad) & (hole == 0)
+
+
+def without(q, layer, gone):
+    """how much still comes through without these triangles, in percent"""
+    return max(q["pierced"] - 100 * float(q["bad"][layer][gone].sum()) / max(q["seen"], 1), 0.0)
 
 
 def through(stage, g, f, thick=0.012):
@@ -205,39 +237,61 @@ def tidy(mask, F, area, most=0.006):
     return mask | on & (touches & (size < most))[comp]
 
 
-def repair_pair(stage, worn, fits, skin, locked, mask, rounds=2):
-    """an inner and an outer garment together. mask: triangles of the inner one that are left out"""
+def repair_pair(stage, worn, fits, skin, locked, mask, stay=None, rounds=2):
+    """an inner and an outer garment together. mask: triangles of the inner one that are left out, stay: those that never come back"""
     h = stage.h
     cams = cameras(h.height)
     base, cams = natural(stage, cams), cams[1:8:2] + cams[9:11]
     moments = [m for m in range(len(stage.M)) if m % 3 != 2]
     body = Layer(stage.body, h.Fw, h.part, ~(skin[0] | skin[1]), locked[0] | locked[1])
-    A, B = (Layer(stage.garment(f), g.Fw, part_of_garment(g), ~f.off, f.off) for g, f in zip(worn, fits))      # lining that was left out is no hole
+    A, B = (Layer(stage.garment(f), g.Fw, part_of_garment(g), ~f.off, f.off, inner(g)) for g, f in zip(worn, fits))      # lining that was left out is no hole
     order, log, best = lambda a, b: a < b, [], None
-    area = np.linalg.norm(face_normals(A.V[0], A.F, unit=False), axis=1) / 2
+    area, near = np.linalg.norm(face_normals(A.V[0], A.F, unit=False), axis=1) / 2, face_pairs(A.F)
+    near = sp.coo_matrix((np.ones(2 * len(near)), (near.T.ravel(), near[:, ::-1].T.ravel())), (len(A.F),) * 2).tocsr() + sp.eye(len(A.F))
+    near = sp.diags(1 / np.asarray(near.sum(1)).ravel()) @ near
+
+    def around(x):
+        for _ in range(6):
+            x = near @ x
+        return x
+
     for r in range(rounds + 1):
         mask = tidy(mask, worn[0].Fw, area)
+        mask = mask if stay is None else mask | stay
         A.on = ~(mask | fits[0].off)
         q = film([body, A, B], cams, order, moments, base, first=1)                                           # skin and cloth were checked before
         x = float(q["pierced"] + q["holes"])
         log.append((round(float(q["pierced"]), 3), round(float(q["holes"]), 3)))
-        if best is None or x < best[0]:
+        if best is None or x < best[0] + (0.01 if r == 1 else 0):                                             # the first mask is only a guess: the smooth edge of the second one is worth a little
             best = x, mask, log[-1], q["worst"], q
-        if r == rounds or x < 0.05 or r and x > 0.85 * sum(log[-2]):
+        if r == rounds or r and x > 0.85 * sum(log[-2]):
             break
-        good, bad, hole = q["good"][1], q["bad"][1], q["hole"][1]
-        mask = (mask | (bad > 0.8 * good) & (bad >= 1)) & ~(hole >= 3)
+        good, bad = around(q["good"][1] + q["miss"][1]), around(q["bad"][1] + q["poke"][1])                    # together with the triangles around it, so that the edge of what is left out becomes smooth
+        mask = np.where(good + bad > 0.02, (bad > 0.8 * good) & (bad > 0.05), mask)
     n, m, k = best[3]
-    q, mask, (pierced, holes) = best[4], best[1], best[2]                                                     # what only ever peeks through the outer garment goes, however small it is: dark trousers show through a light coat
-    peeks = ~mask & (q["bad"][1] >= 1) & (q["good"][1] <= 0.1 * q["bad"][1]) & (q["hole"][1] == 0)
-    if peeks.any():
-        mask, pierced = mask | peeks, round(max(pierced - 100 * float(q["bad"][1][peeks].sum()) / max(q["seen"], 1), 0.0), 3)
-    return mask, dict(first=log[0], left=(pierced, holes), worst=(n, m, (45, 135, 225, 315, 110, 200)[k]))
+    q, mask, holes = best[4], best[1], best[2][1]
+    A.on, others = ~(mask | fits[0].off), [m for m in range(len(stage.M)) if m % 3 == 2]
+    gone = peeks([q] + ([film([body, A, B], cams, order, others, base, first=1)] if others else []), 1) & ~mask
+    return mask | gone, dict(first=log[0], left=(round(without(q, 1, gone), 3), holes), worst=(n, m, (45, 135, 225, 315, 110, 200)[k]))
 
 
-def rating(pierced, holes):
+def crumpled(g, f):
+    """how much of the cloth, in percent, is pulled apart or folded over on this hero. g.X: the garment as it was made, on the mannequin"""
+    F, n0, n1 = g.Fw, face_normals(g.X, g.Fw), face_normals(f.X, g.Fw, unit=False)
+    area = np.linalg.norm(n1, axis=1) / 2
+    n1 = n1 / np.maximum(2 * area, 1e-12)[:, None]
+    a, b = (np.stack([np.linalg.norm(X[F[:, i]] - X[F[:, i - 1]], axis=1) for i in range(3)], 1) for X in (g.X, f.X))
+    ratio = b / np.maximum(a, 0.002)
+    bad = (ratio / np.median(ratio) > 3).any(1) & (b.max(1) > 0.02)
+    P = face_pairs(F)
+    fold = (np.einsum("ij,ij->i", n0[P[:, 0]], n0[P[:, 1]]) > 0.5) & (np.einsum("ij,ij->i", n1[P[:, 0]], n1[P[:, 1]]) < -0.2)
+    bad[P[fold].ravel()] = True
+    return 100 * float(area[bad].sum() / max(area.sum(), 1e-9))
+
+
+def rating(pierced, holes, crumpled=0.0):
     x = pierced + holes
-    return "green" if x < 0.3 else "yellow" if x < 1.0 else "red"
+    return "red" if x >= 1.0 or crumpled > 25 else "yellow" if x >= 0.3 or crumpled > CRUMPLED else "green"
 
 
 def grow_values(A, x, times):
