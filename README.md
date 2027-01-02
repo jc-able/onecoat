@@ -6,6 +6,8 @@
 
 ![One picture of a Trojan warrior, every piece of his armour alone, and the same armour on four very different bodies in Godot](docs/heroes.jpg)
 
+**[Watch the video](https://www.youtube.com/watch?v=P7u4geCwoBQ)** (6 minutes): how OneCoat was made and how it works.
+
 You make heroes and clothes with [Meshy](https://www.meshy.ai). OneCoat makes every garment fit every hero and gives you a Godot project with a dressing room and a place to run around. No sewing, no Blender, no weight painting.
 
 1. **Meshy** makes the models, the skeletons and the animations.
@@ -121,8 +123,6 @@ Green means that less than 0.3 % of the visible character is wrong while it walk
 4. **The net carries the garment to every hero**, gives it the hero's own skeleton and pushes it just above the skin.
 5. **What is covered is left out.** Skin that nobody sees cannot poke through. Trousers are tucked into boots and drawn in below a coat, sleeves are tucked into gloves, and all of it comes out again when the outer garment is taken off. Arms swing out a little where a wide body or a wide skirt is in their way.
 6. **Then it is tested.** The program looks at the walking and running hero from twelve sides, counts every spot where something comes through, repairs what it can and reports the rest.
-
-The video about the method behind it: "One Coat, Eight Heroes".
 
 ## Commands
 
