@@ -4,7 +4,7 @@
 
 **Any Meshy outfit on any Meshy hero, in Godot.**
 
-![Eight heroes wearing the same clothes](docs/heroes.jpg)
+![One picture of a Trojan warrior, every piece of his armour alone, and the same armour on four very different bodies in Godot](docs/heroes.jpg)
 
 You make heroes and clothes with [Meshy](https://www.meshy.ai). OneCoat makes every garment fit every hero and gives you a Godot project with a dressing room and a place to run around. No sewing, no Blender, no weight painting.
 
@@ -76,11 +76,11 @@ How to generate models that fit well, one by one or as a whole outfit from a sin
 
 - **`my_game/game`**, a Godot project: a dressing room with turntable, a playground, every garment fitted to every hero, all animations working with all clothes. A panel in the Godot editor fits new clothes with one click.
 
-![The dressing room](docs/dressing_room.jpg)
+![The dressing room with a hero in the Trojan armour](docs/dressing_room.jpg)
 
 - **`my_game/report/report.html`**, pictures of every garment on every hero in motion, with green, yellow and red marks and the command to try when something is not right.
 
-![The report](docs/report.jpg)
+![The report for the Trojan armour on four heroes](docs/report.jpg)
 
 Everything runs on your own computer. OneCoat uploads nothing.
 
